@@ -1,0 +1,10 @@
+node_modules/
+dist/
+assets_raw/
+qa_shots/
+blender/gen_textures/
+blender/previews/
+.DS_Store
+*.log
+
+assets_raw

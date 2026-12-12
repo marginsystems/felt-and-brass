@@ -1,0 +1,1271 @@
+import './style.css';
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
+
+import { BilliardsSim, type BallState, type SimEvent } from './sim/billiards-sim.ts';
+import { BALL_RADIUS, FELT_Y, POCKETS, SHARD_RADIUS } from './sim/constants.ts';
+import { getDailyParlorSeed } from './sim/prng.ts';
+import { RELIC_BY_ID, type RelicId } from './sim/relics.ts';
+
+import { ParlorAudio } from './audio/parlor-audio.ts';
+import { BallMaterialLibrary } from './render/ball-textures.ts';
+import { ParlorCameraRig } from './render/camera-rig.ts';
+import { CueAndAimRig } from './render/cue-and-aim.ts';
+import { applyCyclesLightmapsToParlor, loadCyclesLightMaps } from './render/lightmap-material.ts';
+import { createPostPipeline, type PostPipeline } from './render/post-pipeline.ts';
+import type { ParlorManifest } from './render/types.ts';
+import { ParlorVfxSystem } from './render/vfx.ts';
+
+declare global {
+  interface Window {
+    OWA?: {
+      score?: (value: number, opts?: { unit?: string; board?: string }) => void;
+    };
+    __FELT__?: {
+      ready: boolean;
+      startRun: (daily?: boolean) => void;
+      setOverhead: (on: boolean) => void;
+      setAim: (angle: number, power?: number) => void;
+      fireShot: (angle: number, power: number, topSpin?: number, sideSpin?: number) => void;
+      setupShowcaseAction: () => void;
+      openRelicDraftDemo: () => void;
+      openSummaryDemo: (victory?: boolean) => void;
+      setCleanCoverMode: (on: boolean) => void;
+      getState: () => {
+        phase: string;
+        ante: number;
+        rackScore: number;
+        totalScore: number;
+        shotsRemaining: number;
+        relics: RelicId[];
+      };
+    };
+  }
+}
+
+interface BallVisual {
+  mesh: THREE.Mesh;
+  shadow: THREE.Mesh;
+  kind: BallState['kind'];
+  number: number;
+}
+
+class FeltAndBrassApp {
+  private readonly canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene = new THREE.Scene();
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly post: PostPipeline;
+
+  private readonly audio = new ParlorAudio();
+  private readonly ballMatLib = new BallMaterialLibrary();
+  private readonly contactShadowTex: THREE.CanvasTexture;
+  private readonly sphereGeo = new THREE.SphereGeometry(BALL_RADIUS, 32, 24);
+  private readonly shardGeo = new THREE.OctahedronGeometry(SHARD_RADIUS * 1.15, 0);
+  private readonly shadowPlaneGeo = new THREE.PlaneGeometry(BALL_RADIUS * 2.55, BALL_RADIUS * 2.55);
+
+  private readonly ballsGroup = new THREE.Group();
+  private readonly ballVisuals = new Map<number, BallVisual>();
+  private readonly cueRig = new CueAndAimRig();
+
+  private vfx!: ParlorVfxSystem;
+  private camRig!: ParlorCameraRig;
+  private windowMaterial: THREE.ShaderMaterial | null = null;
+  private sim: BilliardsSim;
+
+  private isTitle: boolean = true;
+  private isPaused: boolean = false;
+  private isLoaded: boolean = false;
+  private cleanCoverMode: boolean = false;
+
+  // Player aiming & cue pullback controls
+  private aimAngle: number = 0.0;
+  private pullPower: number = 0.0;
+  private topSpin: number = 0.0;
+  private sideSpin: number = 0.0;
+  private spaceCharging: boolean = false;
+  private pointerDown: boolean = false;
+  private pointerMode: 'none' | 'aim' | 'pull' = 'none';
+  private pointerStartX: number = 0;
+  private pointerStartY: number = 0;
+  private pointerLastX: number = 0;
+  private pointerStartAngle: number = 0;
+  private powerBarDragging: boolean = false;
+
+  private keysHeld = new Set<string>();
+  private slowMoTimer: number = 0;
+  private lastReportedScore: number = -1;
+  private lastTime: number = performance.now();
+  private elapsedTime: number = 0;
+  private readonly tmpVec = new THREE.Vector3();
+  private readonly tmpAxis = new THREE.Vector3();
+  private readonly tmpQuat = new THREE.Quaternion();
+
+  // DOM References
+  private readonly elLoading = document.getElementById('loading-overlay')!;
+  private readonly elLoadBar = document.getElementById('loading-bar-fill')!;
+  private readonly elLoadStatus = document.getElementById('loading-status')!;
+  private readonly elTitle = document.getElementById('title-overlay')!;
+  private readonly elHud = document.getElementById('hud')!;
+  private readonly elRelicOverlay = document.getElementById('relic-overlay')!;
+  private readonly elPauseOverlay = document.getElementById('pause-overlay')!;
+  private readonly elEndOverlay = document.getElementById('end-overlay')!;
+  private readonly elCalloutLayer = document.getElementById('callout-layer')!;
+
+  private readonly elAnteLabel = document.getElementById('hud-ante-label')!;
+  private readonly elModeBadge = document.getElementById('hud-mode-badge')!;
+  private readonly elRackScore = document.getElementById('hud-rack-score')!;
+  private readonly elTargetScore = document.getElementById('hud-target-score')!;
+  private readonly elTotalScore = document.getElementById('hud-total-score')!;
+  private readonly elProgressFill = document.getElementById('hud-progress-fill')!;
+  private readonly elShotChips = document.getElementById('hud-shot-chips')!;
+  private readonly elShotMult = document.getElementById('hud-shot-mult')!;
+  private readonly elShotChain = document.getElementById('hud-shot-chain')!;
+  private readonly elRelicStrip = document.getElementById('hud-relic-strip')!;
+  private readonly elTableBanner = document.getElementById('hud-table-banner')!;
+  private readonly elShotsPips = document.getElementById('hud-shots-pips')!;
+  private readonly elShotsText = document.getElementById('hud-shots-text')!;
+  private readonly elPowerFill = document.getElementById('hud-power-fill')!;
+  private readonly elPowerPct = document.getElementById('hud-power-pct')!;
+  private readonly elStatusHint = document.getElementById('hud-status-hint')!;
+  private readonly elPowerPlaque = document.getElementById('power-plaque')!;
+  private readonly elSpinPad = document.getElementById('spin-ball-pad')!;
+  private readonly elSpinDot = document.getElementById('spin-tip-dot')!;
+  private readonly elSpinVert = document.getElementById('hud-spin-vert')!;
+  private readonly elSpinSide = document.getElementById('hud-spin-side')!;
+  private readonly elBtnCam = document.getElementById('btn-cam-toggle')!;
+  private readonly elBtnMute = document.getElementById('btn-mute')!;
+
+  private lastRelicStripKey: string = '';
+
+  constructor() {
+    this.shadowPlaneGeo.rotateX(-Math.PI / 2);
+    this.contactShadowTex = this.ballMatLib.createContactShadowTexture();
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: this.canvas,
+      antialias: false, // SMAA + HalfFloat HDR pipeline handles crisp AA
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    // OpticalFilmPass performs Blender 4.4 AgX tone mapping directly in linear HDR!
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+
+    this.scene.background = new THREE.Color(0x070c0a);
+    this.camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.05, 40);
+    this.post = createPostPipeline(this.renderer, this.scene, this.camera);
+
+    this.scene.add(this.ballsGroup);
+    this.scene.add(this.cueRig.group);
+
+    // Initialize initial rack immediately for live beauty title view!
+    this.sim = new BilliardsSim(Math.floor(Math.random() * 0x7fffffff) || 0x1898f317, false);
+    this.setupDailyBadge();
+    this.bindUiEvents();
+    this.bindInputEvents();
+    this.exposeQaHarness();
+
+    void this.loadParlorAssets();
+  }
+
+  private setLoading(pct: number, text: string): void {
+    this.elLoadBar.style.width = `${Math.max(4, Math.min(100, pct))}%`;
+    this.elLoadStatus.textContent = text;
+  }
+
+  private setupDailyBadge(): void {
+    const daily = getDailyParlorSeed();
+    const el = document.getElementById('daily-seed-label');
+    if (el) el.textContent = `Daily Seed ${daily.displayCode}`;
+  }
+
+  private async loadParlorAssets(): Promise<void> {
+    try {
+      this.setLoading(12, 'Reading parlor architectural blueprint…');
+      const manifestRes = await fetch('./parlor_manifest.json');
+      const manifest = (await manifestRes.json()) as ParlorManifest;
+
+      // 1. Load 360-deg Cycles indoor reflection probe HDR
+      this.setLoading(26, 'Calibrating emerald lamp reflections…');
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      pmrem.compileEquirectangularShader();
+      const hdrLoader = new HDRLoader();
+      const hdrTex = await hdrLoader.loadAsync(manifest.envHdr);
+      hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+      const envRT = pmrem.fromEquirectangular(hdrTex);
+      this.scene.environment = envRT.texture;
+      hdrTex.dispose();
+      pmrem.dispose();
+
+      // 2. Load Cycles HDR GI lightmaps in parallel
+      this.setLoading(44, 'Streaming Cycles path-traced lightmaps…');
+      const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+      const lightmaps = await loadCyclesLightMaps(manifest, maxAniso, (done, total) => {
+        this.setLoading(44 + Math.round((done / total) * 20), `Streaming Cycles GI atlas ${done}/${total}…`);
+      });
+
+      // 3. Load Draco-compressed parlor.glb using local offline decoder!
+      this.setLoading(68, 'Dressing the mahogany parlor & tournament table…');
+      const dracoLoader = new DRACOLoader();
+      dracoLoader.setDecoderPath('./draco/');
+      const gltfLoader = new GLTFLoader();
+      gltfLoader.setDRACOLoader(dracoLoader);
+
+      const gltf = await gltfLoader.loadAsync(manifest.glb);
+      const parlorRoot = gltf.scene;
+      const { lampMeshes, windowMaterial } = applyCyclesLightmapsToParlor(parlorRoot, manifest, lightmaps);
+      this.windowMaterial = windowMaterial;
+      this.scene.add(parlorRoot);
+      dracoLoader.dispose();
+
+      // 4. Calibrated live overhead Three.js shadow light + 3 crisp specular lamp point lights!
+      this.setupLiveTableLighting(manifest);
+
+      // 5. Initialize VFX & Camera Rig
+      this.vfx = new ParlorVfxSystem(manifest.table.relicTrayCenter);
+      this.scene.add(this.vfx.group);
+      this.camRig = new ParlorCameraRig(this.camera, lampMeshes);
+
+      this.syncBallMeshes(0);
+      this.pointAimAtNearestBall();
+      this.updateHud();
+      this.updateSpinWidget();
+
+      this.setLoading(100, 'Welcome to the Velvet Parlor');
+      this.isLoaded = true;
+      if (window.__FELT__) window.__FELT__.ready = true;
+
+      this.elLoading.classList.add('hidden');
+      this.elTitle.classList.remove('hidden');
+
+      this.lastTime = performance.now();
+      requestAnimationFrame(this.loop);
+    } catch (err) {
+      console.error('[Felt & Brass] Asset load failed:', err);
+      this.elLoadStatus.textContent = 'Failed to initialize WebGL2 parlor scene.';
+    }
+  }
+
+  private setupLiveTableLighting(manifest: ParlorManifest): void {
+    // Primary shadow-casting overhead billiard key light (crisp ball & cue contact shadows without washing out emerald baize!)
+    const keyLight = new THREE.DirectionalLight(0xffe0b2, 0.84);
+    keyLight.position.set(0.0, 2.65, -0.18);
+    keyLight.target.position.set(0.0, FELT_Y, 0.0);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(2048, 2048);
+    keyLight.shadow.camera.left = -1.55;
+    keyLight.shadow.camera.right = 1.55;
+    keyLight.shadow.camera.top = 0.95;
+    keyLight.shadow.camera.bottom = -0.95;
+    keyLight.shadow.camera.near = 0.5;
+    keyLight.shadow.camera.far = 3.2;
+    keyLight.shadow.bias = -0.0004;
+    keyLight.shadow.normalBias = 0.012;
+    this.scene.add(keyLight);
+    this.scene.add(keyLight.target);
+
+    // Three warm tungsten specular accents inside the 3 emerald shades -> crisp triple reflections on rolling balls!
+    for (const lamp of manifest.lamps) {
+      const pt = new THREE.PointLight(0xffd794, 0.44, 2.8, 2.0);
+      pt.position.set(lamp.position[0], lamp.position[1], lamp.position[2]);
+      pt.castShadow = false;
+      this.scene.add(pt);
+    }
+
+    // Subtle cool twilight fill from North window so phenolic balls have dimensional rim separation
+    const rim = new THREE.DirectionalLight(0x7ca2db, 0.22);
+    rim.position.set(0.0, 2.1, -3.2);
+    this.scene.add(rim);
+  }
+
+  // =========================================================================
+  // RUN LIFECYCLE & UI FLOW
+  // =========================================================================
+
+  private startNewRun(isDaily: boolean): void {
+    this.audio.unlock();
+    const seed = isDaily
+      ? getDailyParlorSeed().seed
+      : ((Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0) || 0x1898f317;
+    this.sim = new BilliardsSim(seed, isDaily);
+    this.isTitle = false;
+    this.isPaused = false;
+    this.lastReportedScore = -1;
+    this.pullPower = 0;
+    this.topSpin = 0;
+    this.sideSpin = 0;
+    this.slowMoTimer = 0;
+    if (this.camRig) this.camRig.userWantsOverhead = false;
+
+    this.clearBallVisuals();
+    this.syncBallMeshes(0);
+    this.pointAimAtNearestBall();
+    this.updateSpinWidget();
+    this.updateHud();
+
+    this.elTitle.classList.add('hidden');
+    this.elRelicOverlay.classList.add('hidden');
+    this.elPauseOverlay.classList.add('hidden');
+    this.elEndOverlay.classList.add('hidden');
+    if (!this.cleanCoverMode) this.elHud.classList.remove('hidden');
+    this.elBtnCam.classList.remove('active');
+  }
+
+  private pointAimAtNearestBall(): void {
+    const cue = this.sim.getCueBall();
+    let bestDist = Infinity;
+    let bestTarget: BallState | null = null;
+    for (const b of this.sim.balls) {
+      if (b.kind === 'cue' || b.potted || b.shattered || b.kind === 'obsidian') continue;
+      const d = Math.hypot(b.x - cue.x, b.z - cue.z);
+      if (d < bestDist) {
+        bestDist = d;
+        bestTarget = b;
+      }
+    }
+    if (bestTarget) {
+      this.aimAngle = Math.atan2(bestTarget.z - cue.z, bestTarget.x - cue.x);
+    } else {
+      this.aimAngle = 0;
+    }
+  }
+
+  private openRelicDraftOverlay(unusedBonus: number): void {
+    const eyebrow = document.getElementById('draft-cleared-eyebrow')!;
+    eyebrow.textContent = `ANTE ${this.sim.anteSpec.roman} CLEARED · +${unusedBonus} UNUSED SHOT BONUS`;
+
+    const container = document.getElementById('draft-cards')!;
+    container.innerHTML = '';
+
+    for (const relicId of this.sim.draftChoices) {
+      const def = RELIC_BY_ID[relicId];
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'relic-card';
+      card.innerHTML = `
+        <div class="relic-card-top">
+          <div class="relic-medallion" style="color:${def.accent};border-color:${def.accent}">${def.glyph}</div>
+          <span class="relic-tag">${def.tag}</span>
+        </div>
+        <div class="relic-card-name">${def.name}</div>
+        <div class="relic-card-desc">${def.description}</div>
+        <div class="relic-card-cta">PLACE ON RAIL →</div>
+      `;
+      card.addEventListener('click', () => {
+        this.audio.playRelicSelect();
+        this.sim.selectRelicAndAdvance(relicId);
+        this.elRelicOverlay.classList.add('hidden');
+        this.clearBallVisuals();
+        this.syncBallMeshes(0);
+        this.pointAimAtNearestBall();
+        this.updateHud();
+        this.spawnCallout(`RELIC: ${def.name.toUpperCase()}`, 0, 0, 'gold');
+      });
+      container.appendChild(card);
+    }
+
+    this.elRelicOverlay.classList.remove('hidden');
+  }
+
+  private openEndOverlay(isVictory: boolean): void {
+    const eyebrow = document.getElementById('end-eyebrow')!;
+    const title = document.getElementById('end-title')!;
+    const subtitle = document.getElementById('end-subtitle')!;
+    const statsEl = document.getElementById('end-stats')!;
+    const btnEndless = document.getElementById('btn-endless')!;
+
+    if (isVictory) {
+      eyebrow.textContent = 'ALL EIGHT PARLORS CONQUERED';
+      title.textContent = 'MASTER OF THE BAIZE';
+      subtitle.textContent = 'You cleared the Grand Parlor Finale! Continue into Endless Parlor for higher high-scores or begin anew.';
+      btnEndless.classList.remove('hidden');
+    } else {
+      eyebrow.textContent = `STOPPED AT ANTE ${this.sim.anteSpec.roman} · ${this.sim.anteSpec.title}`;
+      title.textContent = 'HOUSE COLLECTS';
+      subtitle.textContent = `Rack tally ${this.sim.rackScore.toLocaleString()} fell short of the ${this.sim.anteSpec.targetScore.toLocaleString()} target.`;
+      btnEndless.classList.add('hidden');
+    }
+
+    this.reportOwaScore();
+    const boardLabel = this.sim.isDaily ? 'DAILY PARLOR BOARD' : 'HIGH-SCORE LEDGER';
+    const owaBadge =
+      this.sim.totalScore > 0
+        ? `<div class="owa-score-pill">✦ ${this.sim.totalScore.toLocaleString()} PTS POSTED · ${boardLabel}</div>`
+        : '';
+
+    statsEl.innerHTML = `
+      <div class="stat-box"><div class="num">${this.sim.totalScore.toLocaleString()}</div><div class="lbl">TOTAL RUN SCORE</div></div>
+      <div class="stat-box"><div class="num">${this.sim.stats.bestShotScore.toLocaleString()}</div><div class="lbl">BEST SINGLE SHOT</div></div>
+      <div class="stat-box"><div class="num">${this.sim.stats.totalPots}</div><div class="lbl">BALLS POTTED</div></div>
+      <div class="stat-box"><div class="num">${this.sim.stats.bankPots} / ${this.sim.stats.glassShatters}</div><div class="lbl">BANKS / SHATTERS</div></div>
+      ${owaBadge}
+    `;
+
+    this.elEndOverlay.classList.remove('hidden');
+  }
+
+  private reportOwaScore(): void {
+    const score = this.sim.getLiveTotalScore();
+    if (score > 0 && score !== this.lastReportedScore) {
+      this.lastReportedScore = score;
+      try {
+        window.OWA?.score?.(score, {
+          unit: 'pts',
+          board: this.sim.isDaily ? 'daily' : 'high-score',
+        });
+      } catch {
+        // Ignore if host wrapper is absent in local dev
+      }
+    }
+  }
+
+  // =========================================================================
+  // BALL MESH SYNC & EVENT HANDLERS
+  // =========================================================================
+
+  private clearBallVisuals(): void {
+    for (const vis of this.ballVisuals.values()) {
+      this.ballsGroup.remove(vis.mesh);
+      this.ballsGroup.remove(vis.shadow);
+    }
+    this.ballVisuals.clear();
+  }
+
+  private syncBallMeshes(dt: number): void {
+    const activeIds = new Set<number>();
+
+    for (const b of this.sim.balls) {
+      if (b.shattered) continue;
+      if (b.potted && b.dropProgress >= 1) continue;
+      activeIds.add(b.id);
+
+      let vis = this.ballVisuals.get(b.id);
+      if (!vis || vis.kind !== b.kind || vis.number !== b.number) {
+        if (vis) {
+          this.ballsGroup.remove(vis.mesh);
+          this.ballsGroup.remove(vis.shadow);
+        }
+        const geo = b.kind === 'shard' ? this.shardGeo : this.sphereGeo;
+        const mat = this.ballMatLib.getMaterial(b.kind, b.number);
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.castShadow = b.kind !== 'shard' && b.kind !== 'phantom';
+        mesh.receiveShadow = true;
+        // Random clean initial orientation for racked object balls so numerals catch light naturally
+        mesh.rotation.set(
+          ((b.id * 1.37) % 1.2) - 0.6,
+          (b.id * 2.13) % (Math.PI * 2),
+          ((b.id * 0.71) % 0.8) - 0.4,
+        );
+        this.ballsGroup.add(mesh);
+
+        const shadowMat = new THREE.MeshBasicMaterial({
+          map: this.contactShadowTex,
+          transparent: true,
+          opacity: b.kind === 'glass' ? 0.44 : b.kind === 'shard' ? 0.30 : 0.92,
+          depthWrite: false,
+        });
+        const shadow = new THREE.Mesh(this.shadowPlaneGeo, shadowMat);
+        if (b.kind === 'shard') shadow.scale.setScalar(0.5);
+        this.ballsGroup.add(shadow);
+
+        vis = { mesh, shadow, kind: b.kind, number: b.number };
+        this.ballVisuals.set(b.id, vis);
+      }
+
+      // Compute exact vertical position (resting on felt OR smoothly dropping into dark pocket well!)
+      const dropY = b.potted ? b.dropProgress * b.dropProgress * 0.145 : 0;
+      vis.mesh.position.set(b.x, FELT_Y + b.radius - dropY, b.z);
+      vis.shadow.position.set(b.x, FELT_Y + 0.0008, b.z);
+      vis.shadow.visible = !b.potted;
+
+      // Apply authentic 3D rolling & English spin quaternion increment!
+      if (!b.potted && dt > 0) {
+        const wMag = Math.hypot(b.wx, b.wy, b.wz);
+        if (wMag > 1e-4) {
+          this.tmpAxis.set(b.wx / wMag, b.wy / wMag, b.wz / wMag);
+          this.tmpQuat.setFromAxisAngle(this.tmpAxis, wMag * dt);
+          vis.mesh.quaternion.premultiply(this.tmpQuat);
+        }
+      }
+    }
+
+    for (const [id, vis] of this.ballVisuals.entries()) {
+      if (!activeIds.has(id)) {
+        this.ballsGroup.remove(vis.mesh);
+        this.ballsGroup.remove(vis.shadow);
+        this.ballVisuals.delete(id);
+      }
+    }
+  }
+
+  private handleSimEvents(events: SimEvent[]): void {
+    for (const ev of events) {
+      switch (ev.type) {
+        case 'cue_strike':
+          this.audio.playCueStrike(ev.power, ev.heavyBreak);
+          this.vfx.spawnChalkPuff(ev.x, ev.z);
+          if (ev.heavyBreak) {
+            this.camRig.addShake(0.015);
+            this.spawnCallout('CAST-IRON BREAK!', ev.x, ev.z, 'gold');
+          }
+          break;
+
+        case 'ball_hit':
+          if (ev.speed > 0.14) {
+            this.audio.playBallClack(ev.speed, ev.ironImpact);
+            if (ev.speed > 3.2 || ev.ironImpact) {
+              this.camRig.addShake(Math.min(0.014, ev.speed * 0.0028));
+            }
+          }
+          break;
+
+        case 'rail_hit':
+          if (ev.speed > 0.18) {
+            this.audio.playRailThump(ev.speed);
+          }
+          break;
+
+        case 'shockwave':
+          this.vfx.spawnShockwave(ev.x, ev.z, 0xf2c252, 0.50);
+          this.camRig.addShake(0.022);
+          break;
+
+        case 'mercury_split':
+          this.audio.playRelicProc();
+          this.vfx.spawnShockwave(ev.x, ev.z, 0x99dcff, 0.28);
+          this.spawnCallout('MERCURY TWIN!', ev.x, ev.z, 'cyan');
+          break;
+
+        case 'glass_shatter':
+          this.audio.playGlassShatter();
+          this.vfx.spawnGlassShatter(ev.x, ev.z);
+          this.triggerSlowMo(0.52, ev.x, ev.z, 0.020);
+          this.spawnCallout(`SHATTER +${ev.chips} · +${ev.multAdd}×`, ev.x, ev.z, 'cyan');
+          this.reportOwaScore();
+          break;
+
+        case 'bumper_hit':
+          this.audio.playBumperPing();
+          this.vfx.spawnShockwave(ev.x, ev.z, 0xffcc52, 0.28);
+          this.camRig.addShake(0.012);
+          this.spawnCallout(`BRASS BUMPER +${ev.chips} · +${ev.multAdd}×`, ev.x, ev.z, 'gold');
+          this.reportOwaScore();
+          break;
+
+        case 'draw_trail_boost':
+          this.audio.playRelicProc();
+          this.spawnCallout(`VELVET DRAW +${ev.chips}`, ev.x, ev.z, 'emerald');
+          break;
+
+        case 'pocket_pot': {
+          this.vfx.spawnPocketBurst(ev.x, ev.z, ev.isGoldenPocket);
+          if (ev.cursedObsidian) {
+            this.audio.playScratch(false);
+            this.spawnCallout('CURSED OBSIDIAN -150', ev.x, ev.z, 'crimson');
+          } else {
+            this.audio.playPocketPot(ev.chainCount, ev.isGoldenPocket, ev.railBounces);
+            const parts: string[] = [];
+            if (ev.purifiedObsidian) parts.push('PURIFIED OBSIDIAN!');
+            else if (ev.kind === 'gold') parts.push('GOLD BULLION');
+            else if (ev.kind === 'glass') parts.push('CRYSTAL POT');
+            else if (ev.kind === 'iron8') parts.push('IRON 8-BALL');
+            else if (ev.kind === 'shard') parts.push('SHARD');
+
+            if (ev.railBounces > 0) parts.push(`${ev.railBounces}× BANK!`);
+            if (ev.isGoldenPocket) parts.push('GOLDEN ×2!');
+            if (ev.chainCount >= 2) parts.push(`${ev.chainCount}× CHAIN!`);
+
+            const label =
+              parts.length > 0
+                ? `${parts.join(' · ')} +${ev.chipsDelta}`
+                : `+${ev.chipsDelta} CHIPS`;
+            this.spawnCallout(label, ev.x, ev.z, ev.isGoldenPocket || ev.railBounces > 0 ? 'gold' : 'emerald');
+
+            // Epic slow-mo punch on 2+ banks, golden pocket bank, or multi-pot chain!
+            if (ev.railBounces >= 2 || ev.chainCount >= 2 || (ev.isGoldenPocket && ev.railBounces >= 1)) {
+              this.triggerSlowMo(0.55, ev.x, ev.z, 0.015);
+            }
+          }
+          this.reportOwaScore();
+          break;
+        }
+
+        case 'vampiric_refund':
+          this.audio.playRelicProc();
+          this.spawnCallout('VAMPIRIC COMBO · +1 SHOT!', ev.x, ev.z, 'crimson');
+          break;
+
+        case 'scratch':
+          this.audio.playScratch(ev.insured);
+          if (ev.insured) {
+            this.spawnCallout('PARLOR INSURANCE · +100', ev.x, ev.z, 'emerald');
+          } else {
+            this.spawnCallout('SCRATCH -80', ev.x, ev.z, 'crimson');
+          }
+          break;
+
+        case 'shot_settled':
+          if (ev.shotTotal > 0) {
+            const cue = this.sim.getCueBall();
+            this.spawnCallout(`+${ev.shotTotal.toLocaleString()} PTS`, cue.x, cue.z, 'gold');
+            this.reportOwaScore();
+          }
+          if (this.sim.phase === 'aiming') {
+            this.pointAimAtNearestBall();
+          }
+          break;
+
+        case 'ante_cleared':
+          this.audio.playAnteClear();
+          this.reportOwaScore();
+          if (this.sim.phase === 'draft') {
+            this.openRelicDraftOverlay(ev.unusedBonus);
+          } else if (this.sim.phase === 'victory_choice') {
+            this.openEndOverlay(true);
+          }
+          break;
+
+        case 'run_failed':
+          this.audio.playScratch(false);
+          this.openEndOverlay(false);
+          break;
+      }
+    }
+  }
+
+  private triggerSlowMo(duration: number, x: number, z: number, shake: number): void {
+    this.slowMoTimer = Math.max(this.slowMoTimer, duration);
+    this.camRig.triggerCinematicPunch(x, z, duration + 0.35, shake);
+  }
+
+  private spawnCallout(text: string, worldX: number, worldZ: number, tone: 'gold' | 'cyan' | 'emerald' | 'crimson'): void {
+    if (this.cleanCoverMode) return;
+    this.tmpVec.set(worldX, FELT_Y + 0.09, worldZ);
+    this.tmpVec.project(this.camera);
+
+    const sx = THREE.MathUtils.clamp((this.tmpVec.x * 0.5 + 0.5) * window.innerWidth, 140, window.innerWidth - 140);
+    const sy = THREE.MathUtils.clamp((-this.tmpVec.y * 0.5 + 0.5) * window.innerHeight, 90, window.innerHeight - 120);
+
+    const el = document.createElement('div');
+    el.className = `gold-callout ${tone}`;
+    el.textContent = text;
+    el.style.left = `${sx}px`;
+    el.style.top = `${sy}px`;
+    this.elCalloutLayer.appendChild(el);
+    window.setTimeout(() => el.remove(), 1380);
+  }
+
+  // =========================================================================
+  // HUD UPDATES
+  // =========================================================================
+
+  private updateHud(): void {
+    const spec = this.sim.anteSpec;
+    this.elAnteLabel.textContent = `ANTE ${spec.roman} · ${spec.title}`;
+    this.elModeBadge.textContent = this.sim.isDaily ? 'DAILY' : spec.isEndless ? 'ENDLESS' : 'RUN';
+
+    const liveRack = this.sim.getLiveRackScore();
+    const liveTotal = this.sim.getLiveTotalScore();
+    this.elRackScore.textContent = liveRack.toLocaleString();
+    this.elTargetScore.textContent = spec.targetScore.toLocaleString();
+    this.elTotalScore.textContent = liveTotal.toLocaleString();
+
+    const pct = Math.min(100, (liveRack / Math.max(1, spec.targetScore)) * 100);
+    this.elProgressFill.style.width = `${pct.toFixed(1)}%`;
+
+    this.elShotChips.textContent = String(this.sim.shotChips);
+    this.elShotMult.textContent = this.sim.shotMult.toFixed(1);
+    this.elShotChain.textContent = this.sim.potsThisShot >= 2 ? `${this.sim.potsThisShot}× CHAIN` : '';
+
+    // Shots pips
+    const maxPips = Math.max(spec.shots, this.sim.shotsRemaining);
+    let pipHtml = '';
+    for (let i = 0; i < maxPips; i++) {
+      const spent = i >= this.sim.shotsRemaining ? ' spent' : '';
+      pipHtml += `<span class="shot-pip${spent}"></span>`;
+    }
+    this.elShotsPips.innerHTML = pipHtml;
+    this.elShotsText.textContent =
+      this.sim.shotsRemaining === 1 ? '1 FINAL SHOT' : `${this.sim.shotsRemaining} SHOTS LEFT`;
+
+    // Active Relics Strip
+    const rKey = this.sim.relics.join(',');
+    if (rKey !== this.lastRelicStripKey) {
+      this.lastRelicStripKey = rKey;
+      this.elRelicStrip.innerHTML = this.sim.relics
+        .map((id) => {
+          const d = RELIC_BY_ID[id];
+          return `<div class="relic-chip" title="${d.description}"><span class="glyph" style="color:${d.accent}">${d.glyph}</span><span>${d.name}</span></div>`;
+        })
+        .join('');
+    }
+
+    // Active Table Modifiers Banner (Golden Pocket / Brass Bumper / Obsidian Warning)
+    const mods: string[] = [];
+    if (this.sim.goldenPocketId) {
+      const p = POCKETS.find((pk) => pk.id === this.sim.goldenPocketId);
+      if (p) mods.push(`✦ GOLDEN POCKET (2×)`);
+    }
+    if (this.sim.bumper) mods.push('❂ BRASS BUMPER (+120 / +1×)');
+    if (this.sim.balls.some((b) => b.kind === 'obsidian' && !b.potted)) {
+      mods.push('◆ BANK OBSIDIAN TO PURIFY');
+    }
+    if (mods.length > 0) {
+      this.elTableBanner.textContent = mods.join('  ·  ');
+      this.elTableBanner.classList.remove('hidden');
+    } else {
+      this.elTableBanner.classList.add('hidden');
+    }
+
+    // Power Bar & Contextual Hint
+    this.elPowerFill.style.width = `${Math.round(this.pullPower * 100)}%`;
+    if (this.sim.phase === 'shooting') {
+      this.elPowerPct.textContent = 'IN PLAY';
+      this.elStatusHint.textContent = 'Balls rolling across the baize…';
+    } else if (this.pullPower > 0.01) {
+      this.elPowerPct.textContent = `${Math.round(this.pullPower * 100)}%`;
+      this.elStatusHint.textContent = 'Release to strike · Right-click or Esc to cancel';
+    } else {
+      this.elPowerPct.textContent = 'READY';
+      this.elStatusHint.textContent = 'Drag horizontally to aim · Drag down or hold Space to shoot';
+    }
+  }
+
+  private updateSpinWidget(): void {
+    // Map sideSpin [-1..1] -> X, topSpin [-1..1] -> -Y inside 72px ball pad (max offset 24px)
+    const px = 36 + this.sideSpin * 23;
+    const py = 36 - this.topSpin * 23;
+    this.elSpinDot.style.left = `${px}px`;
+    this.elSpinDot.style.top = `${py}px`;
+
+    if (this.topSpin > 0.18) this.elSpinVert.textContent = `FOLLOW ${Math.round(this.topSpin * 100)}%`;
+    else if (this.topSpin < -0.18) this.elSpinVert.textContent = `DRAW ${Math.round(-this.topSpin * 100)}%`;
+    else this.elSpinVert.textContent = 'STUN CENTER';
+
+    if (this.sideSpin > 0.18) this.elSpinSide.textContent = `RIGHT ENG ${Math.round(this.sideSpin * 100)}%`;
+    else if (this.sideSpin < -0.18) this.elSpinSide.textContent = `LEFT ENG ${Math.round(-this.sideSpin * 100)}%`;
+    else this.elSpinSide.textContent = 'NO SIDE';
+  }
+
+  // =========================================================================
+  // INPUTS & CONTROLS
+  // =========================================================================
+
+  private bindUiEvents(): void {
+    document.getElementById('btn-play-run')!.addEventListener('click', () => this.startNewRun(false));
+    document.getElementById('btn-play-daily')!.addEventListener('click', () => this.startNewRun(true));
+    document.getElementById('btn-play-again')!.addEventListener('click', () => this.startNewRun(this.sim.isDaily));
+    document.getElementById('btn-end-daily')!.addEventListener('click', () => this.startNewRun(true));
+    document.getElementById('btn-endless')!.addEventListener('click', () => {
+      this.audio.playRelicSelect();
+      this.elEndOverlay.classList.add('hidden');
+      this.sim.enterEndlessMode();
+      this.openRelicDraftOverlay(0);
+    });
+    document.getElementById('btn-draft-skip')!.addEventListener('click', () => {
+      this.audio.playRelicSelect();
+      this.sim.selectRelicAndAdvance(null);
+      this.elRelicOverlay.classList.add('hidden');
+      this.clearBallVisuals();
+      this.syncBallMeshes(0);
+      this.pointAimAtNearestBall();
+      this.updateHud();
+    });
+
+    this.elBtnCam.addEventListener('click', () => this.toggleOverheadView());
+    this.elBtnMute.addEventListener('click', () => this.toggleMute());
+    document.getElementById('btn-pause')!.addEventListener('click', () => this.setPaused(!this.isPaused));
+    document.getElementById('btn-resume')!.addEventListener('click', () => this.setPaused(false));
+    document.getElementById('btn-restart-pause')!.addEventListener('click', () => this.startNewRun(this.sim.isDaily));
+    document.getElementById('btn-title-pause')!.addEventListener('click', () => {
+      this.isPaused = false;
+      this.isTitle = true;
+      this.elPauseOverlay.classList.add('hidden');
+      this.elHud.classList.add('hidden');
+      this.elTitle.classList.remove('hidden');
+    });
+
+    // Spin widget click/drag & center reset
+    document.getElementById('btn-spin-reset')!.addEventListener('click', () => {
+      this.topSpin = 0;
+      this.sideSpin = 0;
+      this.updateSpinWidget();
+    });
+
+    let spinDragging = false;
+    const updateSpinFromPointer = (ev: PointerEvent) => {
+      const rect = this.elSpinPad.getBoundingClientRect();
+      const nx = ((ev.clientX - (rect.left + rect.width * 0.5)) / (rect.width * 0.36));
+      const ny = -((ev.clientY - (rect.top + rect.height * 0.5)) / (rect.height * 0.36));
+      const len = Math.hypot(nx, ny);
+      if (len > 1) {
+        this.sideSpin = nx / len;
+        this.topSpin = ny / len;
+      } else {
+        this.sideSpin = nx;
+        this.topSpin = ny;
+      }
+      this.updateSpinWidget();
+    };
+    this.elSpinPad.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      spinDragging = true;
+      this.elSpinPad.setPointerCapture(e.pointerId);
+      updateSpinFromPointer(e);
+    });
+    this.elSpinPad.addEventListener('pointermove', (e) => {
+      if (!spinDragging) return;
+      e.stopPropagation();
+      updateSpinFromPointer(e);
+    });
+    this.elSpinPad.addEventListener('pointerup', (e) => {
+      if (!spinDragging) return;
+      spinDragging = false;
+      this.elSpinPad.releasePointerCapture(e.pointerId);
+    });
+
+    // Direct drag on bottom-left Power Plaque to pull cue & strike!
+    this.elPowerPlaque.addEventListener('pointerdown', (e) => {
+      if (!this.canAimNow()) return;
+      e.stopPropagation();
+      this.audio.unlock();
+      this.powerBarDragging = true;
+      this.pointerStartY = e.clientY;
+      this.pullPower = 0.08;
+      this.elPowerPlaque.setPointerCapture(e.pointerId);
+    });
+    this.elPowerPlaque.addEventListener('pointermove', (e) => {
+      if (!this.powerBarDragging) return;
+      e.stopPropagation();
+      const rect = this.elPowerPlaque.getBoundingClientRect();
+      const fracX = (e.clientX - rect.left) / rect.width;
+      const fracY = (e.clientY - this.pointerStartY) / 140;
+      this.pullPower = THREE.MathUtils.clamp(Math.max(fracX, fracY), 0.05, 1.0);
+    });
+    this.elPowerPlaque.addEventListener('pointerup', (e) => {
+      if (!this.powerBarDragging) return;
+      this.powerBarDragging = false;
+      this.elPowerPlaque.releasePointerCapture(e.pointerId);
+      if (this.pullPower >= 0.08) this.executeStrike();
+      else this.pullPower = 0;
+    });
+  }
+
+  private bindInputEvents(): void {
+    window.addEventListener('resize', () => {
+      const pr = Math.min(window.devicePixelRatio || 1, 2);
+      this.camera.aspect = window.innerWidth / window.innerHeight;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setPixelRatio(pr);
+      this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this.post.setSize(window.innerWidth, window.innerHeight, pr);
+    });
+
+    this.canvas.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (this.pullPower > 0) {
+        this.cancelPullback();
+      }
+    });
+
+    this.canvas.addEventListener('pointerdown', (e) => {
+      if (!this.canAimNow()) return;
+      if (e.button === 2) {
+        this.cancelPullback();
+        return;
+      }
+      if (e.button !== 0) return;
+      this.audio.unlock();
+      this.pointerDown = true;
+      this.pointerMode = 'none';
+      this.pointerStartX = e.clientX;
+      this.pointerStartY = e.clientY;
+      this.pointerLastX = e.clientX;
+      this.pointerStartAngle = this.aimAngle;
+      this.canvas.setPointerCapture(e.pointerId);
+    });
+
+    this.canvas.addEventListener('pointermove', (e) => {
+      if (!this.pointerDown || !this.canAimNow()) return;
+      const dxTotal = e.clientX - this.pointerStartX;
+      const dyTotal = e.clientY - this.pointerStartY;
+
+      if (this.pointerMode === 'none') {
+        if (dyTotal > 12 && Math.abs(dyTotal) >= Math.abs(dxTotal) * 1.1) {
+          this.pointerMode = 'pull';
+        } else if (Math.abs(dxTotal) > 8 && Math.abs(dxTotal) > Math.abs(dyTotal)) {
+          this.pointerMode = 'aim';
+        }
+      }
+
+      if (this.pointerMode === 'aim') {
+        const fine = e.shiftKey ? 0.24 : 1.0;
+        const deltaX = e.clientX - this.pointerLastX;
+        this.aimAngle += deltaX * 0.0046 * fine;
+        this.pointerLastX = e.clientX;
+      } else if (this.pointerMode === 'pull') {
+        this.pullPower = THREE.MathUtils.clamp((dyTotal - 10) / 190, 0.0, 1.0);
+      }
+    });
+
+    this.canvas.addEventListener('pointerup', (e) => {
+      if (!this.pointerDown) return;
+      this.pointerDown = false;
+      this.canvas.releasePointerCapture(e.pointerId);
+      if (this.pointerMode === 'pull' && this.pullPower >= 0.06) {
+        this.executeStrike();
+      } else {
+        this.pullPower = 0;
+      }
+      this.pointerMode = 'none';
+    });
+
+    window.addEventListener('keydown', (e) => {
+      // Prevent browser scrolling / focus tabbing on gameplay keys!
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) {
+        e.preventDefault();
+      }
+      this.keysHeld.add(e.code);
+
+      if (e.code === 'KeyM') {
+        this.toggleMute();
+        return;
+      }
+      if (this.isTitle) {
+        if (e.code === 'Enter' || e.code === 'Space') this.startNewRun(false);
+        return;
+      }
+      if (e.code === 'Escape') {
+        if (this.pullPower > 0 || this.spaceCharging) {
+          this.cancelPullback();
+        } else if (this.sim.phase === 'aiming' || this.sim.phase === 'shooting') {
+          this.setPaused(!this.isPaused);
+        }
+        return;
+      }
+      if (e.code === 'KeyP') {
+        if (this.sim.phase === 'aiming' || this.sim.phase === 'shooting') {
+          this.setPaused(!this.isPaused);
+        }
+        return;
+      }
+      if (e.code === 'KeyR' && !e.metaKey && !e.ctrlKey) {
+        this.startNewRun(this.sim.isDaily);
+        return;
+      }
+      if (e.code === 'KeyV' || e.code === 'Tab') {
+        this.toggleOverheadView();
+        return;
+      }
+      if (e.code === 'KeyC') {
+        this.topSpin = 0;
+        this.sideSpin = 0;
+        this.updateSpinWidget();
+        return;
+      }
+      if (e.code === 'Space' && this.canAimNow() && !e.repeat) {
+        this.audio.unlock();
+        this.spaceCharging = true;
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      this.keysHeld.delete(e.code);
+      if (e.code === 'Space' && this.spaceCharging) {
+        this.spaceCharging = false;
+        if (this.canAimNow() && this.pullPower >= 0.06) {
+          this.executeStrike();
+        } else {
+          this.pullPower = 0;
+        }
+      }
+    });
+  }
+
+  private canAimNow(): boolean {
+    return this.isLoaded && !this.isTitle && !this.isPaused && this.sim.phase === 'aiming';
+  }
+
+  private cancelPullback(): void {
+    this.pullPower = 0;
+    this.spaceCharging = false;
+    this.pointerMode = 'none';
+    this.powerBarDragging = false;
+  }
+
+  private executeStrike(): void {
+    const cue = this.sim.getCueBall();
+    const power = Math.max(0.08, Math.min(1.0, this.pullPower));
+    this.cueRig.triggerStrike(cue.x, cue.z, this.aimAngle, power);
+    this.sim.strike({
+      angle: this.aimAngle,
+      power,
+      topSpin: this.topSpin,
+      sideSpin: this.sideSpin,
+    });
+    this.pullPower = 0;
+    this.spaceCharging = false;
+    this.updateHud();
+  }
+
+  private toggleOverheadView(): void {
+    if (!this.camRig || this.isTitle) return;
+    this.camRig.userWantsOverhead = !this.camRig.userWantsOverhead;
+    this.elBtnCam.classList.toggle('active', this.camRig.userWantsOverhead);
+  }
+
+  private toggleMute(): void {
+    const muted = this.audio.toggleMute();
+    this.elBtnMute.textContent = muted ? 'MUTE' : 'SFX';
+    this.elBtnMute.classList.toggle('active', muted);
+  }
+
+  private setPaused(paused: boolean): void {
+    this.isPaused = paused;
+    this.cancelPullback();
+    this.elPauseOverlay.classList.toggle('hidden', !paused);
+  }
+
+  private processHeldKeys(dt: number): void {
+    if (!this.canAimNow()) return;
+    const fine = this.keysHeld.has('ShiftLeft') || this.keysHeld.has('ShiftRight') ? 0.25 : 1.0;
+
+    if (this.keysHeld.has('KeyA') || this.keysHeld.has('ArrowLeft')) {
+      this.aimAngle -= 1.25 * fine * dt;
+    }
+    if (this.keysHeld.has('KeyD') || this.keysHeld.has('ArrowRight')) {
+      this.aimAngle += 1.25 * fine * dt;
+    }
+
+    // Smooth English spin adjustment via W/S (follow/draw) and Q/E (left/right side)
+    let spinChanged = false;
+    if (this.keysHeld.has('KeyW') || this.keysHeld.has('ArrowUp')) {
+      this.topSpin = Math.min(1, this.topSpin + 1.45 * dt);
+      spinChanged = true;
+    }
+    if (this.keysHeld.has('KeyS') || this.keysHeld.has('ArrowDown')) {
+      this.topSpin = Math.max(-1, this.topSpin - 1.45 * dt);
+      spinChanged = true;
+    }
+    if (this.keysHeld.has('KeyQ')) {
+      this.sideSpin = Math.max(-1, this.sideSpin - 1.45 * dt);
+      spinChanged = true;
+    }
+    if (this.keysHeld.has('KeyE')) {
+      this.sideSpin = Math.min(1, this.sideSpin + 1.45 * dt);
+      spinChanged = true;
+    }
+    if (spinChanged) {
+      const len = Math.hypot(this.sideSpin, this.topSpin);
+      if (len > 1) {
+        this.sideSpin /= len;
+        this.topSpin /= len;
+      }
+      this.updateSpinWidget();
+    }
+
+    if (this.spaceCharging) {
+      // Smooth sawtooth-hold cue pull-back up to 100% power!
+      this.pullPower = Math.min(1.0, this.pullPower + dt * 0.92);
+    }
+  }
+
+  // =========================================================================
+  // MAIN ANIMATION LOOP
+  // =========================================================================
+
+  private readonly loop = (now: number): void => {
+    requestAnimationFrame(this.loop);
+    const rawDt = Math.min((now - this.lastTime) / 1000, 0.05);
+    this.lastTime = now;
+    if (!this.isLoaded) return;
+
+    this.elapsedTime += rawDt;
+
+    if (!this.isPaused) {
+      this.processHeldKeys(rawDt);
+
+      // Brief 0.35x cinematic slow-mo punch during epic bank/shatter/multi-pot moments!
+      let simScale = 1.0;
+      if (this.slowMoTimer > 0) {
+        this.slowMoTimer = Math.max(0, this.slowMoTimer - rawDt);
+        simScale = 0.35;
+      }
+      const simDt = rawDt * simScale;
+
+      if (!this.isTitle) {
+        this.sim.step(simDt);
+        const evs = this.sim.drainEvents();
+        if (evs.length > 0) {
+          this.handleSimEvents(evs);
+        }
+      }
+
+      this.syncBallMeshes(simDt);
+
+      const cue = this.sim.getCueBall();
+      const showAim = !this.isTitle && !this.cleanCoverMode && this.sim.phase === 'aiming';
+      const pred = showAim ? this.sim.predictShot(this.aimAngle) : null;
+
+      this.cueRig.update(
+        rawDt,
+        showAim || this.cleanCoverMode,
+        cue.x,
+        cue.z,
+        this.cleanCoverMode ? 0.0 : this.aimAngle,
+        this.cleanCoverMode ? 0.24 : this.pullPower,
+        this.cleanCoverMode ? 0 : this.topSpin,
+        this.cleanCoverMode ? 0 : this.sideSpin,
+        pred,
+      );
+
+      if (this.windowMaterial) {
+        this.windowMaterial.uniforms.uTime.value = this.elapsedTime;
+      }
+
+      let focusDistance = 2.6;
+      let isOverhead = false;
+      if (!this.cleanCoverMode) {
+        const camState = this.camRig.update(rawDt, this.elapsedTime, {
+          isTitle: this.isTitle,
+          isDraft: this.sim.phase === 'draft',
+          isShooting: this.sim.phase === 'shooting',
+          cueX: cue.x,
+          cueZ: cue.z,
+          aimAngle: this.aimAngle,
+          pullPower: this.pullPower,
+        });
+        focusDistance = camState.focusDistance;
+        isOverhead = camState.isOverhead;
+      }
+
+      this.vfx.syncRelicTokens(this.sim.relics);
+      this.vfx.update(
+        rawDt,
+        this.elapsedTime,
+        this.sim.balls,
+        this.sim.bumper,
+        this.sim.goldenPocketId,
+        this.sim.drawTrail,
+        isOverhead,
+      );
+
+      if (!this.isTitle && !this.cleanCoverMode) {
+        this.updateHud();
+      }
+
+      const slowTint = Math.min(1, this.slowMoTimer * 2.4);
+      this.post.render(this.elapsedTime, rawDt, focusDistance, isOverhead, slowTint);
+    } else {
+      this.post.render(this.elapsedTime, rawDt, 2.4, false, 0);
+    }
+  };
+
+  // =========================================================================
+  // DETERMINISTIC QA & COVER CAPTURE HOOKS
+  // =========================================================================
+
+  private exposeQaHarness(): void {
+    window.__FELT__ = {
+      ready: false,
+      startRun: (daily = false) => this.startNewRun(daily),
+      setOverhead: (on: boolean) => {
+        if (!this.camRig) return;
+        this.camRig.userWantsOverhead = on;
+        this.elBtnCam.classList.toggle('active', on);
+      },
+      setAim: (angle: number, power = 0) => {
+        this.aimAngle = angle;
+        this.pullPower = power;
+      },
+      fireShot: (angle: number, power: number, topSpin = 0, sideSpin = 0) => {
+        this.aimAngle = angle;
+        this.pullPower = power;
+        this.topSpin = topSpin;
+        this.sideSpin = sideSpin;
+        this.updateSpinWidget();
+        this.executeStrike();
+      },
+      setupShowcaseAction: () => {
+        // Seed an exciting mid-run rack with Crystal Rack + Brass Bumper + Ricochet Chalk so action shot showcases shatter + combo callout!
+        this.sim = new BilliardsSim(0x1898b007, false);
+        this.sim.addRelic('crystal_rack');
+        this.sim.addRelic('brass_bumper');
+        this.sim.addRelic('ricochet_chalk');
+        this.sim.setupAnte(3);
+        // Place a crystal Glass Ball directly on the break line for an explosive crystal shatter!
+        const cue = this.sim.getCueBall();
+        const lead = this.sim.balls.find((b) => b.kind === 'glass') ?? this.sim.balls[1];
+        lead.kind = 'glass';
+        lead.x = 0.22;
+        lead.z = 0.04;
+        this.isTitle = false;
+        this.cleanCoverMode = false;
+        this.elTitle.classList.add('hidden');
+        this.elHud.classList.remove('hidden');
+        this.clearBallVisuals();
+        this.syncBallMeshes(0);
+        this.vfx.syncRelicTokens(this.sim.relics);
+        this.aimAngle = Math.atan2(lead.z - cue.z, lead.x - cue.x);
+        this.pullPower = 0.94;
+        this.executeStrike();
+      },
+      openRelicDraftDemo: () => {
+        this.sim.prepareRelicDraft();
+        this.sim.phase = 'draft';
+        this.openRelicDraftOverlay(300);
+      },
+      openSummaryDemo: (victory = true) => {
+        this.elRelicOverlay.classList.add('hidden');
+        this.openEndOverlay(victory);
+      },
+      setCleanCoverMode: (on: boolean) => {
+        this.cleanCoverMode = on;
+        this.elTitle.classList.toggle('hidden', on || !this.isTitle);
+        this.elHud.classList.toggle('hidden', on || this.isTitle);
+        this.elRelicOverlay.classList.add('hidden');
+        this.elPauseOverlay.classList.add('hidden');
+        this.elEndOverlay.classList.add('hidden');
+        if (on && this.camRig) {
+          // Showcase hero rack with exotic Gold, Glass, Magnet, Cast-Iron 8-Ball, far Golden Pocket & Brass Bumper under the 3 emerald lamps!
+          this.sim = new BilliardsSim(0x1898c0de, false);
+          this.sim.addRelic('crystal_rack');
+          this.sim.addRelic('lodestone_core');
+          this.sim.addRelic('brass_bumper');
+          this.sim.addRelic('ricochet_chalk');
+          this.sim.setupAnte(3);
+          // Highlight the far top-right pocket in rich filigree gold so the near-left brass corner stays razor crisp with zero glare!
+          this.sim.goldenPocketId = 'corner_tr';
+          this.clearBallVisuals();
+          this.syncBallMeshes(0);
+          this.vfx.syncRelicTokens(this.sim.relics);
+          this.camRig.snapImmediate(
+            new THREE.Vector3(-2.34, 1.56, 1.88),
+            new THREE.Vector3(0.06, 1.00, -0.06),
+            48,
+            false,
+          );
+          // Show cue stick poised gracefully behind the ivory cue ball for an iconic cover composition!
+          const cue = this.sim.getCueBall();
+          this.cueRig.update(0, true, cue.x, cue.z, 0.0, 0.25, 0, 0, null);
+        }
+      },
+      getState: () => ({
+        phase: this.sim.phase,
+        ante: this.sim.ante,
+        rackScore: this.sim.rackScore,
+        totalScore: this.sim.totalScore,
+        shotsRemaining: this.sim.shotsRemaining,
+        relics: [...this.sim.relics],
+      }),
+    };
+  }
+}
+
+new FeltAndBrassApp();

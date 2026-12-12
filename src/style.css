@@ -1,0 +1,931 @@
+:root {
+  --enamel-deep: rgba(11, 28, 22, 0.86);
+  --enamel-card: rgba(10, 24, 19, 0.94);
+  --mahogany-dark: rgba(29, 15, 11, 0.92);
+  --brass-bright: #e8c36c;
+  --brass-mid: #c2943e;
+  --brass-dark: #7a5820;
+  --ivory: #f6eed9;
+  --ivory-muted: rgba(246, 238, 217, 0.72);
+  --emerald-glow: #38c982;
+  --crimson: #d44d56;
+  --font-display: 'Baskerville', 'Palatino Linotype', 'Book Antiqua', Georgia, serif;
+  --font-ui: 'Optima', 'Gill Sans', 'Trebuchet MS', system-ui, sans-serif;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100vw;
+  height: 100dvh;
+  overflow: hidden;
+  background: #090e0c;
+  color: var(--ivory);
+  font-family: var(--font-ui);
+}
+
+#game-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* =====================================================================
+   OVERLAY SCREENS (Loading, Title, Relic Draft, Pause, End Ledger)
+   ===================================================================== */
+.overlay-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  pointer-events: auto;
+}
+
+#loading-overlay {
+  background: radial-gradient(circle at 50% 42%, #132820 0%, #070d0a 72%);
+  z-index: 50;
+}
+
+#title-overlay {
+  background: linear-gradient(180deg, rgba(5, 12, 9, 0.0) 0%, rgba(5, 10, 8, 0.08) 54%, rgba(5, 10, 8, 0.72) 100%);
+  align-items: flex-end;
+  padding-bottom: 22px;
+}
+
+#relic-overlay,
+#pause-overlay,
+#end-overlay {
+  background: rgba(6, 12, 10, 0.72);
+  backdrop-filter: blur(6px);
+}
+
+/* Loading Crest */
+.parlor-crest {
+  text-align: center;
+  width: min(440px, 88vw);
+}
+
+.crest-rule {
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--brass-bright), transparent);
+  margin: 14px auto;
+}
+
+.crest-eyebrow {
+  font-size: 11px;
+  letter-spacing: 0.34em;
+  color: var(--brass-bright);
+  font-weight: 600;
+}
+
+.crest-title {
+  font-family: var(--font-display);
+  font-size: clamp(36px, 5vw, 54px);
+  letter-spacing: 0.14em;
+  margin: 8px 0;
+  color: var(--ivory);
+  text-shadow: 0 4px 24px rgba(232, 195, 108, 0.32);
+}
+
+.loading-bar-frame {
+  margin-top: 22px;
+  height: 8px;
+  border: 1px solid var(--brass-mid);
+  background: rgba(8, 16, 12, 0.9);
+  padding: 1px;
+}
+
+.loading-bar-fill {
+  height: 100%;
+  width: 6%;
+  background: linear-gradient(90deg, var(--brass-dark), var(--brass-bright), #fff0b8);
+  transition: width 0.22s ease;
+}
+
+.loading-status {
+  margin-top: 10px;
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  color: var(--ivory-muted);
+  text-transform: uppercase;
+}
+
+/* Ornamental Brass Frame Cards */
+.title-card,
+.draft-panel,
+.modal-card {
+  position: relative;
+  background: linear-gradient(180deg, rgba(13, 30, 23, 0.90) 0%, rgba(9, 20, 16, 0.95) 100%);
+  border: 1px solid var(--brass-mid);
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.72),
+    inset 0 0 0 3px rgba(9, 19, 15, 0.88),
+    inset 0 0 0 4px rgba(232, 195, 108, 0.28);
+  padding: 26px 34px 24px;
+  text-align: center;
+}
+
+.title-card {
+  width: min(680px, 92vw);
+  padding: 18px 28px 16px;
+  background: linear-gradient(180deg, rgba(11, 27, 21, 0.84) 0%, rgba(7, 17, 13, 0.92) 100%);
+  backdrop-filter: blur(8px);
+}
+
+.draft-panel {
+  width: min(920px, 94vw);
+  padding: 28px 32px 24px;
+}
+
+.modal-card {
+  width: min(540px, 92vw);
+}
+
+.brass-corner {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border-color: var(--brass-bright);
+  border-style: solid;
+  pointer-events: none;
+}
+.brass-corner.tl { top: 6px; left: 6px; border-width: 2px 0 0 2px; }
+.brass-corner.tr { top: 6px; right: 6px; border-width: 2px 2px 0 0; }
+.brass-corner.bl { bottom: 6px; left: 6px; border-width: 0 0 2px 2px; }
+.brass-corner.br { bottom: 6px; right: 6px; border-width: 0 2px 2px 0; }
+
+.title-eyebrow {
+  font-size: 11px;
+  letter-spacing: 0.30em;
+  color: var(--brass-bright);
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.title-logo {
+  font-family: var(--font-display);
+  font-size: clamp(32px, 4.2vw, 46px);
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  margin: 0;
+  line-height: 1.04;
+  color: var(--ivory);
+  text-shadow: 0 4px 20px rgba(0, 0, 0, 0.7), 0 0 30px rgba(232, 195, 108, 0.24);
+}
+
+.title-logo .amp {
+  color: var(--brass-bright);
+  font-style: italic;
+  font-weight: 400;
+}
+
+.title-tagline {
+  margin: 6px auto 12px;
+  max-width: 520px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ivory-muted);
+}
+
+.title-actions,
+.modal-actions {
+  display: flex;
+  gap: 14px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.brass-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 210px;
+  padding: 12px 22px;
+  border: 1px solid var(--brass-bright);
+  background: linear-gradient(180deg, #214939 0%, #112a20 100%);
+  color: var(--ivory);
+  font-family: var(--font-display);
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.16s ease, background 0.16s ease;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 240, 190, 0.35);
+}
+
+.brass-btn.primary {
+  background: linear-gradient(180deg, #d7ac4d 0%, #9b7021 100%);
+  color: #161007;
+  border-color: #ffe59e;
+  box-shadow: 0 8px 24px rgba(215, 172, 77, 0.34), inset 0 1px 0 rgba(255, 250, 224, 0.65);
+}
+
+.brass-btn.secondary {
+  background: linear-gradient(180deg, #1b3d2f 0%, #0e231b 100%);
+  border-color: var(--brass-mid);
+}
+
+.brass-btn.subtle {
+  min-width: 170px;
+  padding: 10px 18px;
+  background: rgba(16, 28, 23, 0.78);
+  border-color: rgba(194, 148, 62, 0.55);
+  color: var(--ivory-muted);
+  font-size: 12px;
+  letter-spacing: 0.16em;
+}
+
+.brass-btn:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 26px rgba(232, 195, 108, 0.32);
+}
+
+.brass-btn:active {
+  transform: translateY(0);
+}
+
+.btn-label {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+}
+
+.btn-sub {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  opacity: 0.82;
+  margin-top: 2px;
+}
+
+.title-controls-strip {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(232, 195, 108, 0.22);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 16px;
+  font-size: 11.5px;
+  color: var(--ivory-muted);
+  letter-spacing: 0.05em;
+}
+
+.title-controls-strip strong {
+  color: var(--brass-bright);
+  margin-right: 4px;
+}
+
+/* =====================================================================
+   ACTIVE PARLOR HUD (Brushed Brass & Deep Emerald Enamel Plaques)
+   ===================================================================== */
+.hud {
+  position: fixed;
+  inset: 0;
+  z-index: 15;
+  pointer-events: none;
+  padding: 16px 18px;
+}
+
+.plaque {
+  position: absolute;
+  pointer-events: auto;
+  background: linear-gradient(180deg, rgba(11, 29, 22, 0.88) 0%, rgba(7, 19, 15, 0.92) 100%);
+  border: 1px solid rgba(212, 168, 76, 0.72);
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.55),
+    inset 0 0 0 2px rgba(7, 16, 12, 0.75),
+    inset 0 1px 0 rgba(255, 232, 166, 0.25);
+  padding: 11px 14px;
+  backdrop-filter: blur(5px);
+}
+
+.plaque-score {
+  top: 14px;
+  left: 16px;
+  width: 288px;
+}
+
+.plaque-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+
+.eyebrow-gold {
+  font-size: 10.5px;
+  letter-spacing: 0.18em;
+  color: var(--brass-bright);
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mode-badge {
+  font-size: 9.5px;
+  letter-spacing: 0.16em;
+  padding: 2px 6px;
+  border: 1px solid rgba(232, 195, 108, 0.55);
+  color: var(--brass-bright);
+  background: rgba(232, 195, 108, 0.12);
+}
+
+.score-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 6px;
+}
+
+.micro-label {
+  font-size: 9.5px;
+  letter-spacing: 0.20em;
+  color: var(--ivory-muted);
+  font-weight: 600;
+}
+
+.align-right {
+  text-align: right;
+}
+
+.score-value {
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--ivory);
+  line-height: 1.1;
+}
+
+.score-target {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--ivory-muted);
+}
+
+.total-value {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--brass-bright);
+}
+
+.progress-rail {
+  height: 6px;
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(212, 168, 76, 0.42);
+  margin-bottom: 8px;
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #279460, #55e29d, #f0c966);
+  transition: width 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.combo-tray {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(232, 195, 108, 0.18);
+}
+
+.chip-pill {
+  background: rgba(34, 96, 70, 0.65);
+  border: 1px solid rgba(90, 212, 152, 0.45);
+  padding: 2px 7px;
+  color: #c8f7df;
+  font-weight: 700;
+}
+
+.mult-x {
+  color: var(--brass-bright);
+  font-weight: 700;
+}
+
+.mult-pill {
+  background: rgba(138, 92, 24, 0.62);
+  border: 1px solid rgba(242, 200, 96, 0.6);
+  padding: 2px 7px;
+  color: #ffeaad;
+  font-weight: 700;
+}
+
+.chain-tag {
+  margin-left: auto;
+  font-size: 10.5px;
+  letter-spacing: 0.12em;
+  color: #ffd670;
+  font-family: var(--font-ui);
+  font-weight: 700;
+}
+
+/* Top-Center: Active Relic Ribbon & Modifier Banner */
+.top-center-stack {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  max-width: min(520px, 46vw);
+  pointer-events: none;
+}
+
+.relic-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.relic-chip {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  background: rgba(14, 30, 24, 0.90);
+  border: 1px solid rgba(232, 195, 108, 0.65);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--ivory);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+.relic-chip .glyph {
+  font-size: 13px;
+}
+
+.table-banner {
+  padding: 4px 12px;
+  background: rgba(24, 17, 9, 0.88);
+  border: 1px solid rgba(242, 198, 92, 0.72);
+  color: #ffe399;
+  font-size: 10.5px;
+  letter-spacing: 0.16em;
+  font-weight: 700;
+}
+
+/* Top-Right: Shots Budget & Quick Icon Controls */
+.plaque-shots {
+  top: 14px;
+  right: 16px;
+  width: 274px;
+}
+
+.icon-btn-group {
+  display: flex;
+  gap: 4px;
+}
+
+.icon-btn {
+  padding: 3px 7px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--ivory);
+  background: rgba(25, 52, 41, 0.78);
+  border: 1px solid rgba(212, 168, 76, 0.55);
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.icon-btn:hover,
+.icon-btn.active {
+  background: rgba(212, 168, 76, 0.28);
+  border-color: var(--brass-bright);
+  color: #fff3cc;
+}
+
+.shots-pips {
+  display: flex;
+  gap: 7px;
+  margin: 6px 0 5px;
+  flex-wrap: wrap;
+}
+
+.shot-pip {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid var(--brass-bright);
+  background: radial-gradient(circle at 35% 32%, #fff8dc 0%, #d4a644 55%, #755217 100%);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+.shot-pip.spent {
+  opacity: 0.20;
+  background: #1a2822;
+  border-color: rgba(194, 148, 62, 0.35);
+  box-shadow: none;
+}
+
+.shots-caption {
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  color: var(--ivory-muted);
+  font-weight: 600;
+}
+
+/* Bottom-Left: Engraved Brass Power Gauge */
+.bottom-left-cluster {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+}
+
+.plaque-power {
+  position: relative;
+  width: 296px;
+  cursor: ns-resize;
+}
+
+.power-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.power-pct {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--brass-bright);
+}
+
+.power-rail {
+  position: relative;
+  height: 14px;
+  background: rgba(5, 11, 9, 0.92);
+  border: 1px solid var(--brass-mid);
+  overflow: hidden;
+}
+
+.power-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #2ea86f 0%, #d4ad42 62%, #e6553b 100%);
+  transition: width 0.04s linear;
+}
+
+.power-ticks {
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    90deg,
+    transparent,
+    transparent 23.5%,
+    rgba(246, 238, 217, 0.25) 23.5%,
+    rgba(246, 238, 217, 0.25) 25%
+  );
+  pointer-events: none;
+}
+
+.status-hint {
+  margin-top: 6px;
+  font-size: 10.5px;
+  color: var(--ivory-muted);
+  letter-spacing: 0.04em;
+}
+
+/* Bottom-Right: Interactive Cue-Ball English / Spin Widget */
+.plaque-spin {
+  right: 16px;
+  bottom: 16px;
+  width: 218px;
+}
+
+.spin-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.spin-reset-btn {
+  padding: 2px 6px;
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  color: var(--brass-bright);
+  background: rgba(232, 195, 108, 0.12);
+  border: 1px solid rgba(232, 195, 108, 0.45);
+  cursor: pointer;
+}
+
+.spin-body {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.spin-ball-pad {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, #fffdf5 0%, #f1e6cc 58%, #bfa982 100%);
+  border: 2px solid var(--brass-mid);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55), inset 0 -6px 12px rgba(45, 32, 14, 0.28);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.spin-crosshair-h,
+.spin-crosshair-v {
+  position: absolute;
+  background: rgba(28, 22, 16, 0.24);
+  pointer-events: none;
+}
+.spin-crosshair-h { left: 8px; right: 8px; top: 50%; height: 1px; }
+.spin-crosshair-v { top: 8px; bottom: 8px; left: 50%; width: 1px; }
+
+.spin-safe-ring {
+  position: absolute;
+  inset: 11px;
+  border-radius: 50%;
+  border: 1px dashed rgba(28, 22, 16, 0.24);
+  pointer-events: none;
+}
+
+.spin-tip-dot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  margin: -5.5px 0 0 -5.5px;
+  border-radius: 50%;
+  background: #206da8;
+  border: 2px solid #fff8e6;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  pointer-events: none;
+}
+
+.spin-readout {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ivory);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.spin-keys {
+  margin-top: 4px;
+  font-size: 10px;
+  color: var(--brass-bright);
+  opacity: 0.85;
+}
+
+/* =====================================================================
+   BETWEEN-RACK BRASS RELIC DRAFT
+   ===================================================================== */
+.draft-header {
+  margin-bottom: 20px;
+}
+
+.draft-title {
+  font-family: var(--font-display);
+  font-size: clamp(26px, 3.4vw, 36px);
+  margin: 4px 0 6px;
+  letter-spacing: 0.12em;
+  color: var(--ivory);
+}
+
+.draft-subtitle {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ivory-muted);
+}
+
+.draft-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.relic-card {
+  position: relative;
+  text-align: left;
+  padding: 18px 16px 16px;
+  background: linear-gradient(180deg, rgba(20, 44, 34, 0.92) 0%, rgba(11, 24, 19, 0.96) 100%);
+  border: 1px solid rgba(212, 168, 76, 0.72);
+  color: var(--ivory);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 240, 185, 0.22);
+}
+
+.relic-card:hover {
+  transform: translateY(-4px);
+  border-color: #ffe396;
+  box-shadow: 0 16px 34px rgba(232, 195, 108, 0.28);
+}
+
+.relic-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.relic-medallion {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  background: radial-gradient(circle at 35% 30%, rgba(255, 244, 210, 0.25), rgba(10, 20, 16, 0.95));
+  border: 1.5px solid var(--brass-bright);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+.relic-tag {
+  font-size: 10px;
+  letter-spacing: 0.18em;
+  padding: 3px 7px;
+  border: 1px solid rgba(232, 195, 108, 0.45);
+  color: var(--brass-bright);
+  font-weight: 700;
+}
+
+.relic-card-name {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 700;
+  color: #fff6dc;
+  letter-spacing: 0.04em;
+  margin-top: 2px;
+}
+
+.relic-card-desc {
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--ivory-muted);
+  flex: 1;
+}
+
+.relic-card-cta {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(232, 195, 108, 0.22);
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  color: var(--brass-bright);
+  font-weight: 700;
+}
+
+/* Pause / End Stats */
+.controls-grid {
+  margin: 18px 0 22px;
+  text-align: left;
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.controls-grid > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(232, 195, 108, 0.16);
+}
+
+.controls-grid strong {
+  color: var(--brass-bright);
+  letter-spacing: 0.06em;
+}
+
+.controls-grid span {
+  color: var(--ivory-muted);
+  text-align: right;
+}
+
+.end-stats {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  margin: 18px 0 22px;
+}
+
+.stat-box {
+  padding: 10px;
+  background: rgba(6, 15, 12, 0.72);
+  border: 1px solid rgba(212, 168, 76, 0.4);
+}
+
+.stat-box .num {
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--brass-bright);
+}
+
+.stat-box .lbl {
+  font-size: 10px;
+  letter-spacing: 0.18em;
+  color: var(--ivory-muted);
+  margin-top: 2px;
+}
+
+.owa-score-pill {
+  grid-column: 1 / -1;
+  padding: 7px 12px;
+  background: rgba(24, 52, 39, 0.72);
+  border: 1px solid rgba(232, 195, 108, 0.55);
+  color: #ffe399;
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  font-weight: 700;
+}
+
+/* =====================================================================
+   FLOATING ENGRAVED GOLD WORLD CALLOUTS
+   ===================================================================== */
+#callout-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.gold-callout {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: 0.10em;
+  white-space: nowrap;
+  text-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.95),
+    0 0 18px rgba(240, 196, 84, 0.55);
+  animation: calloutRise 1.35s cubic-bezier(0.18, 0.9, 0.22, 1) forwards;
+}
+
+.gold-callout.gold { color: #ffe285; font-size: 20px; }
+.gold-callout.cyan { color: #96f0ff; font-size: 21px; }
+.gold-callout.emerald { color: #7af5b8; font-size: 18px; }
+.gold-callout.crimson { color: #ff8c8c; font-size: 19px; }
+
+@keyframes calloutRise {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -25%) scale(0.76);
+  }
+  16% {
+    opacity: 1;
+    transform: translate(-50%, -65%) scale(1.08);
+  }
+  75% {
+    opacity: 1;
+    transform: translate(-50%, -135%) scale(1.0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -185%) scale(0.95);
+  }
+}
+
+@media (max-width: 780px) {
+  .draft-cards {
+    grid-template-columns: 1fr;
+  }
+  .plaque-score { width: 230px; }
+  .plaque-shots { width: 205px; }
+  .plaque-power { width: 225px; }
+}

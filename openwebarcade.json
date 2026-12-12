@@ -1,0 +1,17 @@
+{
+  "title": "Felt & Brass",
+  "summary": "Cycles-baked photorealistic 3D billiards roguelike: bank for multipliers, shatter crystal racks, and collect brass relics across eight velvet parlors.",
+  "description": "FELT & BRASS blends authentic 3D tournament billiards physics with addictive Balatro-inspired roguelike combo scoring inside a Cycles path-traced Victorian velvet parlor.\n\nLine up rail banks, apply true follow/draw and side-English spin, smash Cast-Iron 8-Balls through custom racks, shatter glowing Glass Balls into scoring crystal shards, bend shots around Magnet Balls, and chase rotating 2× Golden Pockets across 8 escalating Antes plus Endless Parlor and Daily Parlor modes.\n\nBetween racks, draft from 10 synergistic Brass Relics — including Ricochet Chalk, Split-Shot Mercury, Lodestone Core, Crystal Rack, Cast-Iron Break, Gilded Corner Jaws, Vampiric Combo, Velvet Draw Trail, Brass Bumper Pin, and Parlor Insurance — each physically displayed on the mahogany rail as you build your run.",
+  "developer": "Margin Systems",
+  "developer_url": "https://github.com/marginsystems",
+  "source_url": "https://github.com/marginsystems/felt-and-brass",
+  "license_url": "https://github.com/marginsystems/felt-and-brass/blob/main/LICENSE",
+  "contact_email": "contact@mergestorm.ai",
+  "engine": "three-js",
+  "genre": "arcade",
+  "license": "mit",
+  "controls": "Mouse drag horizontally or A/D (Left/Right) to aim (hold Shift for fine aim). Drag straight down or hold Space to pull back the cue and release to strike (Right-click or Esc cancels). Click the cue-ball widget or press W/S/Q/E for follow, draw, and side English spin. Press V or Tab to toggle Overhead Tactical View, P/Esc to pause, R to restart, M to mute.",
+  "cover": "cover.jpg",
+  "rights_confirmed": true,
+  "policy_confirmed": true
+}

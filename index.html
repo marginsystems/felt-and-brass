@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%230c4a2e' stroke='%23e5be5e' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='13' fill='%23f6eed9'/%3E%3Ctext x='32' y='38' text-anchor='middle' font-family='Georgia,serif' font-weight='bold' font-size='18' fill='%23121210'%3E8%3C/text%3E%3C/svg%3E" />
+    <title>FELT &amp; BRASS — Parlor Billiards Roguelike</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+
+      <!-- Floating World-Projected Gold Combo Callouts -->
+      <div id="callout-layer" aria-hidden="true"></div>
+
+      <!-- Loading Curtain -->
+      <div id="loading-overlay" class="overlay-screen">
+        <div class="parlor-crest">
+          <div class="crest-rule"></div>
+          <div class="crest-eyebrow">VELVET PARLOR · EST. 1898</div>
+          <h1 class="crest-title">FELT &amp; BRASS</h1>
+          <div class="crest-rule"></div>
+          <div class="loading-bar-frame">
+            <div id="loading-bar-fill" class="loading-bar-fill"></div>
+          </div>
+          <div id="loading-status" class="loading-status">Illuminating parlor lamps…</div>
+        </div>
+      </div>
+
+      <!-- Title Overlay (transparent over live animated Cycles parlor beauty orbit) -->
+      <div id="title-overlay" class="overlay-screen hidden">
+        <div class="title-card">
+          <div class="brass-corner tl"></div>
+          <div class="brass-corner tr"></div>
+          <div class="brass-corner bl"></div>
+          <div class="brass-corner br"></div>
+          <div class="title-eyebrow">A VELVET-PARLOR BILLIARDS ROGUELIKE</div>
+          <h1 class="title-logo">FELT <span class="amp">&amp;</span> BRASS</h1>
+          <p class="title-tagline">
+            Bank for multipliers. Shatter crystal racks. Collect brass relics across eight parlors.
+          </p>
+          <div class="title-actions">
+            <button id="btn-play-run" class="brass-btn primary" type="button">
+              <span class="btn-label">PLAY PARLOR RUN</span>
+              <span class="btn-sub">8 Antes · Endless</span>
+            </button>
+            <button id="btn-play-daily" class="brass-btn secondary" type="button">
+              <span class="btn-label">DAILY PARLOR</span>
+              <span id="daily-seed-label" class="btn-sub">Seed #0000</span>
+            </button>
+          </div>
+          <div class="title-controls-strip">
+            <span><strong>Mouse / A·D</strong> Aim</span>
+            <span><strong>Drag Back / Space</strong> Strike</span>
+            <span><strong>W·S·Q·E</strong> English Spin</span>
+            <span><strong>V / Tab</strong> Overhead</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Active Gameplay Parlor HUD -->
+      <div id="hud" class="hud hidden">
+        <!-- Top-Left: Ante & Score Ledger Plaque -->
+        <div class="plaque plaque-score">
+          <div class="plaque-header">
+            <span id="hud-ante-label" class="eyebrow-gold">ANTE I · CLASSIC DIAMOND</span>
+            <span id="hud-mode-badge" class="mode-badge">RUN</span>
+          </div>
+          <div class="score-row">
+            <div class="score-block">
+              <div class="micro-label">RACK SCORE</div>
+              <div class="score-value"><span id="hud-rack-score">0</span> <span class="score-target">/ <span id="hud-target-score">450</span></span></div>
+            </div>
+            <div class="score-block align-right">
+              <div class="micro-label">TOTAL RUN</div>
+              <div id="hud-total-score" class="total-value">0</div>
+            </div>
+          </div>
+          <div class="progress-rail">
+            <div id="hud-progress-fill" class="progress-fill"></div>
+          </div>
+          <div class="combo-tray" id="hud-combo-tray">
+            <span class="chip-pill"><span id="hud-shot-chips">0</span> CHIPS</span>
+            <span class="mult-x">×</span>
+            <span class="mult-pill"><span id="hud-shot-mult">1.0</span> MULT</span>
+            <span id="hud-shot-chain" class="chain-tag"></span>
+          </div>
+        </div>
+
+        <!-- Top-Center: Active Brass Relics Ribbon + Special Table Modifiers -->
+        <div class="top-center-stack">
+          <div id="hud-relic-strip" class="relic-strip"></div>
+          <div id="hud-table-banner" class="table-banner hidden"></div>
+        </div>
+
+        <!-- Top-Right: Shots Remaining & Quick Controls -->
+        <div class="plaque plaque-shots">
+          <div class="plaque-header">
+            <span class="eyebrow-gold">SHOT BUDGET</span>
+            <div class="icon-btn-group">
+              <button id="btn-cam-toggle" class="icon-btn" type="button" title="Toggle Overhead View (V)">VIEW</button>
+              <button id="btn-mute" class="icon-btn" type="button" title="Toggle Audio (M)">SFX</button>
+              <button id="btn-pause" class="icon-btn" type="button" title="Pause (Esc)">MENU</button>
+            </div>
+          </div>
+          <div id="hud-shots-pips" class="shots-pips"></div>
+          <div id="hud-shots-text" class="shots-caption">5 SHOTS LEFT</div>
+        </div>
+
+        <!-- Bottom-Left: Engraved Brass Power Gauge & Hint -->
+        <div class="bottom-left-cluster">
+          <div id="power-plaque" class="plaque plaque-power">
+            <div class="power-head">
+              <span class="micro-label">CUE STROKE</span>
+              <span id="hud-power-pct" class="power-pct">READY</span>
+            </div>
+            <div class="power-rail">
+              <div id="hud-power-fill" class="power-fill"></div>
+              <div class="power-ticks"></div>
+            </div>
+            <div id="hud-status-hint" class="status-hint">Drag down or hold Space to draw cue · Esc to cancel</div>
+          </div>
+        </div>
+
+        <!-- Bottom-Right: Interactive Cue-Ball English / Spin Widget -->
+        <div class="plaque plaque-spin">
+          <div class="spin-header">
+            <span class="micro-label">ENGLISH SPIN</span>
+            <button id="btn-spin-reset" class="spin-reset-btn" type="button" title="Center Strike (C)">CENTER</button>
+          </div>
+          <div class="spin-body">
+            <div id="spin-ball-pad" class="spin-ball-pad" role="slider" aria-label="Cue ball strike point">
+              <div class="spin-crosshair-h"></div>
+              <div class="spin-crosshair-v"></div>
+              <div class="spin-safe-ring"></div>
+              <div id="spin-tip-dot" class="spin-tip-dot"></div>
+            </div>
+            <div class="spin-readout">
+              <div id="hud-spin-vert">CENTER</div>
+              <div id="hud-spin-side">NO SIDE</div>
+              <div class="spin-keys">W/S · Q/E</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Between-Rack Brass Relic Draft Overlay -->
+      <div id="relic-overlay" class="overlay-screen hidden">
+        <div class="draft-panel">
+          <div class="brass-corner tl"></div>
+          <div class="brass-corner tr"></div>
+          <div class="brass-corner bl"></div>
+          <div class="brass-corner br"></div>
+          <div class="draft-header">
+            <div id="draft-cleared-eyebrow" class="title-eyebrow">ANTE I CLEARED · +150 UNUSED SHOT BONUS</div>
+            <h2 class="draft-title">CHOOSE A BRASS RELIC</h2>
+            <p class="draft-subtitle">Claim one parlor artifact to place on the mahogany rail for the rest of your run.</p>
+          </div>
+          <div id="draft-cards" class="draft-cards"></div>
+          <div class="draft-footer">
+            <button id="btn-draft-skip" class="brass-btn subtle" type="button">DECLINE RELIC (+180 SCORE BONUS)</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pause Overlay -->
+      <div id="pause-overlay" class="overlay-screen hidden">
+        <div class="modal-card">
+          <div class="brass-corner tl"></div>
+          <div class="brass-corner tr"></div>
+          <div class="brass-corner bl"></div>
+          <div class="brass-corner br"></div>
+          <div class="title-eyebrow">PARLOR PAUSED</div>
+          <h2 class="draft-title">INTERMISSION</h2>
+          <div class="controls-grid">
+            <div><strong>Aim</strong><span>Mouse drag / A·D (Shift = fine)</span></div>
+            <div><strong>Shoot</strong><span>Pull down + release / Hold Space</span></div>
+            <div><strong>Cancel Stroke</strong><span>Right-click or Esc</span></div>
+            <div><strong>English Spin</strong><span>Click cue pad or W·S / Q·E</span></div>
+            <div><strong>Camera View</strong><span>V or Tab (Low ↔ Overhead)</span></div>
+            <div><strong>Shortcuts</strong><span>R Restart · M Mute · P Pause</span></div>
+          </div>
+          <div class="modal-actions">
+            <button id="btn-resume" class="brass-btn primary" type="button">RESUME TABLE</button>
+            <button id="btn-restart-pause" class="brass-btn secondary" type="button">NEW RUN (R)</button>
+            <button id="btn-title-pause" class="brass-btn subtle" type="button">TITLE PARLOR</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Victory / Game Over Ledger Overlay -->
+      <div id="end-overlay" class="overlay-screen hidden">
+        <div class="modal-card">
+          <div class="brass-corner tl"></div>
+          <div class="brass-corner tr"></div>
+          <div class="brass-corner bl"></div>
+          <div class="brass-corner br"></div>
+          <div id="end-eyebrow" class="title-eyebrow">PARLOR LEDGER</div>
+          <h2 id="end-title" class="draft-title">HOUSE COLLECTS</h2>
+          <p id="end-subtitle" class="draft-subtitle"></p>
+          <div id="end-stats" class="end-stats"></div>
+          <div class="modal-actions">
+            <button id="btn-endless" class="brass-btn primary hidden" type="button">ENTER ENDLESS PARLOR</button>
+            <button id="btn-play-again" class="brass-btn primary" type="button">PLAY AGAIN (R)</button>
+            <button id="btn-end-daily" class="brass-btn secondary" type="button">TRY DAILY PARLOR</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,376 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { Pass, FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
+import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+
+/**
+ * Gentle Photographic Parlor Depth-of-Field Pass:
+ * Keeps the entire active billiards table razor sharp while softly melting distant background parlor walls.
+ */
+class ParlorBokehPass extends Pass {
+  private readonly fsQuad: FullScreenQuad;
+  private readonly sceneRT: THREE.WebGLRenderTarget;
+  readonly material: THREE.ShaderMaterial;
+
+  constructor(
+    width: number,
+    height: number,
+    sceneRT: THREE.WebGLRenderTarget,
+    depthTexture: THREE.DepthTexture,
+    near: number,
+    far: number,
+  ) {
+    super();
+    this.sceneRT = sceneRT;
+    this.needsSwap = true;
+    this.material = new THREE.ShaderMaterial({
+      uniforms: {
+        tDiffuse: { value: sceneRT.texture },
+        tDepth: { value: depthTexture },
+        uResolution: { value: new THREE.Vector2(width, height) },
+        uCameraNear: { value: near },
+        uCameraFar: { value: far },
+        uFocusDist: { value: 2.3 },
+        uAperture: { value: 0.0042 },
+        uMaxBlur: { value: 4.5 },
+        uEnabled: { value: 1.0 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = vec4(position.xy, 0.0, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        #include <packing>
+        uniform sampler2D tDiffuse;
+        uniform sampler2D tDepth;
+        uniform vec2 uResolution;
+        uniform float uCameraNear;
+        uniform float uCameraFar;
+        uniform float uFocusDist;
+        uniform float uAperture;
+        uniform float uMaxBlur;
+        uniform float uEnabled;
+        varying vec2 vUv;
+
+        float getLinearDepth(vec2 uv) {
+          float fragCoordZ = texture2D(tDepth, uv).x;
+          float viewZ = perspectiveDepthToViewZ(fragCoordZ, uCameraNear, uCameraFar);
+          return -viewZ;
+        }
+
+        float getCoC(float depth) {
+          float d = max(depth, 0.1);
+          float f = max(uFocusDist, 0.4);
+          // Only soften distant parlor backdrop behind the table so all balls & rails stay crisp!
+          float dist = max(0.0, d - (f + 1.15));
+          float coc = (dist / (d + 0.8)) * uAperture * 900.0;
+          return clamp(coc, 0.0, uMaxBlur);
+        }
+
+        void main() {
+          vec4 centerCol = texture2D(tDiffuse, vUv);
+          if (uEnabled < 0.5) {
+            gl_FragColor = centerCol;
+            return;
+          }
+
+          float centerDepth = getLinearDepth(vUv);
+          float centerCoC = getCoC(centerDepth);
+          if (centerCoC < 0.35) {
+            gl_FragColor = centerCol;
+            return;
+          }
+
+          vec2 texel = 1.0 / uResolution;
+          vec3 acc = centerCol.rgb;
+          float totalW = 1.0;
+
+          const float GOLDEN_ANGLE = 2.39996323;
+          const int SAMPLES = 12;
+          for (int i = 1; i <= SAMPLES; i++) {
+            float fi = float(i);
+            float r = sqrt(fi / float(SAMPLES)) * centerCoC;
+            float theta = fi * GOLDEN_ANGLE;
+            vec2 off = vec2(cos(theta), sin(theta)) * r * texel;
+            vec2 suv = clamp(vUv + off, vec2(0.001), vec2(0.999));
+
+            float sDepth = getLinearDepth(suv);
+            float sCoC = getCoC(sDepth);
+            float w = (sDepth < centerDepth - 0.15) ? smoothstep(0.2, 1.8, sCoC) : 1.0;
+            w = max(w, 0.08);
+            vec3 sCol = texture2D(tDiffuse, suv).rgb;
+            acc += sCol * w;
+            totalW += w;
+          }
+
+          gl_FragColor = vec4(acc / totalW, centerCol.a);
+        }
+      `,
+    });
+    this.fsQuad = new FullScreenQuad(this.material);
+  }
+
+  override render(
+    renderer: THREE.WebGLRenderer,
+    writeBuffer: THREE.WebGLRenderTarget,
+    _readBuffer: THREE.WebGLRenderTarget,
+  ): void {
+    this.material.uniforms.tDiffuse.value = this.sceneRT.texture;
+    if (this.renderToScreen) {
+      renderer.setRenderTarget(null);
+    } else {
+      renderer.setRenderTarget(writeBuffer);
+    }
+    this.fsQuad.render(renderer);
+  }
+
+  override setSize(width: number, height: number): void {
+    this.material.uniforms.uResolution.value.set(width, height);
+  }
+
+  override dispose(): void {
+    this.material.dispose();
+    this.fsQuad.dispose();
+  }
+}
+
+/**
+ * Final Photographic Finishing Pass:
+ * - True Troy Sobotka / Blender 4.4 AgX Punchy filmic tone mapping (exact golden highlight roll-off!)
+ * - Warm vintage parlor contrast, gentle optical vignette, and whisper-fine film sensor grain
+ */
+class OpticalFilmPass extends Pass {
+  private readonly fsQuad: FullScreenQuad;
+  readonly material: THREE.ShaderMaterial;
+
+  constructor() {
+    super();
+    this.needsSwap = false;
+    this.material = new THREE.ShaderMaterial({
+      uniforms: {
+        tDiffuse: { value: null },
+        uTime: { value: 0 },
+        uExposure: { value: 1.06 },
+        uVignette: { value: 0.28 },
+        uGrain: { value: 0.014 },
+        uSlowMoTint: { value: 0.0 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = vec4(position.xy, 0.0, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tDiffuse;
+        uniform float uTime;
+        uniform float uExposure;
+        uniform float uVignette;
+        uniform float uGrain;
+        uniform float uSlowMoTint;
+        varying vec2 vUv;
+
+        vec3 agxDefaultContrastApprox(vec3 x) {
+          vec3 x2 = x * x;
+          vec3 x4 = x2 * x2;
+          return + 15.5     * x4 * x2
+                 - 40.14    * x4 * x
+                 + 31.96    * x4
+                 - 6.868    * x2 * x
+                 + 0.4298   * x2
+                 + 0.1191   * x
+                 - 0.00232;
+        }
+
+        vec3 agxToneMapping(vec3 color) {
+          const mat3 agx_mat = mat3(
+            0.842479062253094, 0.0423282422610123, 0.0423756549057051,
+            0.0784335999999992, 0.878468636469772, 0.0784336,
+            0.0792237451477643, 0.0791661274605434, 0.879142973793104
+          );
+          const mat3 agx_mat_inv = mat3(
+            1.19687900512017, -0.0528968517574562, -0.0529716355144438,
+            -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
+            -0.0990297440797205, -0.0989611768448433, 1.15107367264116
+          );
+          const float min_ev = -12.47393;
+          const float max_ev = 4.026069;
+
+          vec3 val = max(color, vec3(1e-6));
+          val = agx_mat * val;
+          val = clamp(log2(val), min_ev, max_ev);
+          val = (val - min_ev) / (max_ev - min_ev);
+          val = agxDefaultContrastApprox(val);
+          val = agx_mat_inv * val;
+
+          // AgX Punchy rich cinema parlor grade
+          vec3 lumaW = vec3(0.2126, 0.7152, 0.0722);
+          float luma = dot(val, lumaW);
+          val = pow(max(val, vec3(0.0)), vec3(1.05));
+          val = mix(vec3(luma), val, 1.14);
+          return clamp(val, 0.0, 1.0);
+        }
+
+        float hash12(vec2 p) {
+          vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+          p3 += dot(p3, p3.yzx + 33.33);
+          return fract((p3.x + p3.y) * p3.z);
+        }
+
+        void main() {
+          vec2 fromCenter = vUv - 0.5;
+          float r2 = dot(fromCenter, fromCenter);
+
+          vec3 hdr = texture2D(tDiffuse, vUv).rgb * uExposure;
+          vec3 col = agxToneMapping(hdr);
+
+          // Dramatic golden-edge slow-mo punch during epic bank/shatter chains
+          float vigStrength = uVignette + uSlowMoTint * 0.22;
+          float vig = 1.0 - r2 * vigStrength * 2.15;
+          col *= clamp(vig, 0.52, 1.0);
+          col = mix(col, col * vec3(1.06, 1.02, 0.94), uSlowMoTint * 0.5);
+
+          float n = hash12(gl_FragCoord.xy + fract(uTime * 17.31) * 100.0) - 0.5;
+          float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+          float grainWeight = uGrain * (1.0 - smoothstep(0.65, 1.0, luma));
+          col = clamp(col + n * grainWeight, 0.0, 1.0);
+
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    this.fsQuad = new FullScreenQuad(this.material);
+  }
+
+  override render(
+    renderer: THREE.WebGLRenderer,
+    _writeBuffer: THREE.WebGLRenderTarget,
+    readBuffer: THREE.WebGLRenderTarget,
+  ): void {
+    this.material.uniforms.tDiffuse.value = readBuffer.texture;
+    renderer.setRenderTarget(null);
+    this.fsQuad.render(renderer);
+  }
+
+  override dispose(): void {
+    this.material.dispose();
+    this.fsQuad.dispose();
+  }
+}
+
+class SceneDepthRenderPass extends Pass {
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.Camera;
+  private readonly target: THREE.WebGLRenderTarget;
+
+  constructor(scene: THREE.Scene, camera: THREE.Camera, target: THREE.WebGLRenderTarget) {
+    super();
+    this.scene = scene;
+    this.camera = camera;
+    this.target = target;
+    this.needsSwap = false;
+  }
+
+  override render(renderer: THREE.WebGLRenderer): void {
+    renderer.setRenderTarget(this.target);
+    renderer.clear();
+    renderer.render(this.scene, this.camera);
+  }
+}
+
+export interface PostPipeline {
+  render: (time: number, dt: number, focusDistance: number, isOverhead: boolean, slowMoAmount: number) => void;
+  setSize: (width: number, height: number, pixelRatio: number) => void;
+  dispose: () => void;
+}
+
+export function createPostPipeline(
+  renderer: THREE.WebGLRenderer,
+  scene: THREE.Scene,
+  camera: THREE.PerspectiveCamera,
+): PostPipeline {
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(2, Math.floor(window.innerWidth * pixelRatio));
+  const h = Math.max(2, Math.floor(window.innerHeight * pixelRatio));
+
+  const depthTexture = new THREE.DepthTexture(w, h);
+  depthTexture.type = THREE.UnsignedIntType;
+  depthTexture.format = THREE.DepthFormat;
+
+  const sceneRT = new THREE.WebGLRenderTarget(w, h, {
+    type: THREE.HalfFloatType,
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    depthBuffer: true,
+    depthTexture,
+  });
+
+  const composerRT = new THREE.WebGLRenderTarget(w, h, {
+    type: THREE.HalfFloatType,
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    depthBuffer: false,
+  });
+
+  const composer = new EffectComposer(renderer, composerRT);
+  composer.setPixelRatio(pixelRatio);
+  composer.setSize(window.innerWidth, window.innerHeight);
+
+  const scenePass = new SceneDepthRenderPass(scene, camera, sceneRT);
+  const bokehPass = new ParlorBokehPass(w, h, sceneRT, depthTexture, camera.near, camera.far);
+  // Crisp selective HDR specular halation ONLY on hot lamp bulbs & crystal shatters — zero brass flare washout!
+  const bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.10, 0.30, 1.95);
+  const smaaPass = new SMAAPass();
+  const filmPass = new OpticalFilmPass();
+
+  composer.addPass(scenePass);
+  composer.addPass(bokehPass);
+  composer.addPass(bloomPass);
+  composer.addPass(smaaPass);
+  composer.addPass(filmPass);
+
+  let smoothFocus = 2.4;
+
+  return {
+    render(time, dt, focusDistance, isOverhead, slowMoAmount) {
+      const alpha = 1 - Math.exp(-dt * 6.5);
+      smoothFocus += (THREE.MathUtils.clamp(focusDistance, 0.8, 6.0) - smoothFocus) * alpha;
+
+      bokehPass.material.uniforms.uFocusDist.value = smoothFocus;
+      bokehPass.material.uniforms.uEnabled.value = isOverhead ? 0.0 : 1.0;
+      bokehPass.material.uniforms.uCameraNear.value = camera.near;
+      bokehPass.material.uniforms.uCameraFar.value = camera.far;
+
+      filmPass.material.uniforms.uTime.value = time;
+      filmPass.material.uniforms.uExposure.value = isOverhead ? 1.02 : 1.08;
+      filmPass.material.uniforms.uSlowMoTint.value = slowMoAmount;
+
+      composer.render();
+    },
+
+    setSize(width, height, pr) {
+      const rw = Math.max(2, Math.floor(width * pr));
+      const rh = Math.max(2, Math.floor(height * pr));
+      sceneRT.setSize(rw, rh);
+      composer.setPixelRatio(pr);
+      composer.setSize(width, height);
+      bokehPass.setSize(rw, rh);
+      bloomPass.setSize(rw, rh);
+    },
+
+    dispose() {
+      bokehPass.dispose();
+      bloomPass.dispose();
+      smaaPass.dispose();
+      filmPass.dispose();
+      sceneRT.dispose();
+      composerRT.dispose();
+      composer.dispose();
+    },
+  };
+}

@@ -1,8 +1,16 @@
-# FELT & BRASS
+# Felt & Brass
+
+**Play it now:** [felt-and-brass.openwebarcade.com](https://felt-and-brass.openwebarcade.com) · [Open Web Arcade listing](https://openwebarcade.com/games/felt-and-brass)
+
+[![Listed on Open Web Arcade](https://openwebarcade.com/badge.svg)](https://openwebarcade.com/games/felt-and-brass)
 
 A Cycles-baked photorealistic 3D billiards roguelike (*Balatro* meets velvet-parlor pool) built with Three.js, WebGL2 AgX post-processing, deterministic 240 Hz TypeScript billiards physics, and 100% procedural WebAudio.
 
-![FELT & BRASS Cover](cover.jpg)
+![Felt & Brass — Rainy Midnight Parlor](docs/cover.jpg)
+
+| Brass Bumper & Magnetic Field Combo | Between-Rack Brass Relic Draft |
+| --- | --- |
+| ![Ante III Brass Bumper action shot](docs/action-shot.jpg) | ![Brass Relic Draft screen](docs/relic-draft.jpg) |
 
 ## Features
 - **Cycles-Baked Victorian Velvet Parlor:** Blender 4.4 Metal GPU multi-bounce HDR lightmaps (`lm_table.webp`, `lm_arch.webp`, `lm_props.webp`), a 360° indoor parlor reflection probe (`env_parlor.hdr`) for razor-sharp clearcoat lamp reflections on every rolling ball, live overhead shadows, and drifting lamplight dust motes.

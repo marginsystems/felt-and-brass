@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { BUMPER_RADIUS, FELT_Y, MAGNET_RANGE, POCKETS } from '../sim/constants.ts';
 import type { BallState, BumperPin, Vec2 } from '../sim/billiards-sim.ts';
 import { RELIC_BY_ID, type RelicId } from '../sim/relics.ts';
+import { applyParlorBounceToObject, patchParlorBounceMaterial } from './parlor-bounce.ts';
 
 interface BurstParticle {
   mesh: THREE.Mesh;
@@ -332,6 +333,7 @@ export class ParlorVfxSystem {
     bumperAura.scale.setScalar(BUMPER_RADIUS * 1.85);
     this.bumperGroup.add(bumperAura);
 
+    applyParlorBounceToObject(this.bumperGroup);
     this.bumperGroup.visible = false;
     this.group.add(this.bumperGroup);
 
@@ -396,15 +398,17 @@ export class ParlorVfxSystem {
   spawnGlassShatter(x: number, z: number): void {
     this.spawnRing(x, z, 0.36, new THREE.Color(0.75, 1.75, 2.2), 0.56);
     for (let i = 0; i < 20; i++) {
-      const mat = new THREE.MeshPhysicalMaterial({
-        color: 0xc8f6ff,
-        emissive: 0x45ccff,
-        emissiveIntensity: 1.45,
-        roughness: 0.05,
-        clearcoat: 1.0,
-        transparent: true,
-        opacity: 0.95,
-      });
+      const mat = patchParlorBounceMaterial(
+        new THREE.MeshPhysicalMaterial({
+          color: 0xc8f6ff,
+          emissive: 0x45ccff,
+          emissiveIntensity: 1.45,
+          roughness: 0.05,
+          clearcoat: 1.0,
+          transparent: true,
+          opacity: 0.95,
+        }),
+      );
       const m = new THREE.Mesh(this.shardGeo, mat);
       m.position.set(x, FELT_Y + 0.03, z);
       this.group.add(m);
@@ -455,23 +459,27 @@ export class ParlorVfxSystem {
 
     const spacing = 0.088;
     const startX = -((relics.length - 1) * spacing) * 0.5;
-    const matBrass = new THREE.MeshStandardMaterial({
-      color: 0xe6bc54,
-      metalness: 0.92,
-      roughness: 0.24,
-      envMapIntensity: 1.35,
-    });
+    const matBrass = patchParlorBounceMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xe6bc54,
+        metalness: 0.92,
+        roughness: 0.24,
+        envMapIntensity: 1.35,
+      }),
+    );
 
     relics.forEach((id, i) => {
       const def = RELIC_BY_ID[id];
-      const accentMat = new THREE.MeshPhysicalMaterial({
-        color: new THREE.Color(def.accent),
-        emissive: new THREE.Color(def.accent),
-        emissiveIntensity: 0.25,
-        roughness: 0.18,
-        metalness: 0.4,
-        clearcoat: 0.9,
-      });
+      const accentMat = patchParlorBounceMaterial(
+        new THREE.MeshPhysicalMaterial({
+          color: new THREE.Color(def.accent),
+          emissive: new THREE.Color(def.accent),
+          emissiveIntensity: 0.25,
+          roughness: 0.18,
+          metalness: 0.4,
+          clearcoat: 0.9,
+        }),
+      );
 
       const token = new THREE.Group();
       token.position.set(startX + i * spacing, 0.0, 0.0);

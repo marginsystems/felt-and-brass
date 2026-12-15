@@ -14,6 +14,12 @@ import { BallMaterialLibrary } from './render/ball-textures.ts';
 import { ParlorCameraRig } from './render/camera-rig.ts';
 import { CueAndAimRig } from './render/cue-and-aim.ts';
 import { applyCyclesLightmapsToParlor, loadCyclesLightMaps } from './render/lightmap-material.ts';
+import {
+  createParlorBounceController,
+  type ParlorBounceController,
+  type ParlorBounceStats,
+} from './render/parlor-bounce.ts';
+import { buildParlorBounceScene } from './render/parlor-bounce-scene.ts';
 import { createPostPipeline, type PostPipeline } from './render/post-pipeline.ts';
 import type { ParlorManifest } from './render/types.ts';
 import { ParlorVfxSystem } from './render/vfx.ts';
@@ -33,6 +39,14 @@ declare global {
       openRelicDraftDemo: () => void;
       openSummaryDemo: (victory?: boolean) => void;
       setCleanCoverMode: (on: boolean) => void;
+      getBounceStats: () => ParlorBounceStats | null;
+      setBounceEnabled: (on: boolean) => void;
+      setCamera: (
+        pos: readonly [number, number, number],
+        target: readonly [number, number, number],
+        fov?: number,
+        hideLamp?: boolean,
+      ) => void;
       getState: () => {
         phase: string;
         ante: number;
@@ -69,6 +83,7 @@ class FeltAndBrassApp {
   private readonly ballsGroup = new THREE.Group();
   private readonly ballVisuals = new Map<number, BallVisual>();
   private readonly cueRig = new CueAndAimRig();
+  private readonly bounce: ParlorBounceController;
 
   private vfx!: ParlorVfxSystem;
   private camRig!: ParlorCameraRig;
@@ -79,6 +94,7 @@ class FeltAndBrassApp {
   private isPaused: boolean = false;
   private isLoaded: boolean = false;
   private cleanCoverMode: boolean = false;
+  private coverFocusDistance: number = 2.6;
 
   // Player aiming & cue pullback controls
   private aimAngle: number = 0.0;
@@ -163,6 +179,10 @@ class FeltAndBrassApp {
 
     this.scene.add(this.ballsGroup);
     this.scene.add(this.cueRig.group);
+
+    // Kick off async 2.5D GPU lightfield bake immediately on a background Web Worker
+    this.bounce = createParlorBounceController(buildParlorBounceScene());
+    window.addEventListener('beforeunload', () => this.bounce.dispose());
 
     // Initialize initial rack immediately for live beauty title view!
     this.sim = new BilliardsSim(Math.floor(Math.random() * 0x7fffffff) || 0x1898f317, false);
@@ -1087,6 +1107,7 @@ class FeltAndBrassApp {
     if (!this.isLoaded) return;
 
     this.elapsedTime += rawDt;
+    this.bounce.update(this.elapsedTime);
 
     if (!this.isPaused) {
       this.processHeldKeys(rawDt);
@@ -1129,7 +1150,7 @@ class FeltAndBrassApp {
         this.windowMaterial.uniforms.uTime.value = this.elapsedTime;
       }
 
-      let focusDistance = 2.6;
+      let focusDistance = this.coverFocusDistance;
       let isOverhead = false;
       if (!this.cleanCoverMode) {
         const camState = this.camRig.update(rawDt, this.elapsedTime, {
@@ -1245,16 +1266,30 @@ class FeltAndBrassApp {
           this.clearBallVisuals();
           this.syncBallMeshes(0);
           this.vfx.syncRelicTokens(this.sim.relics);
-          this.camRig.snapImmediate(
-            new THREE.Vector3(-2.34, 1.56, 1.88),
-            new THREE.Vector3(0.06, 1.00, -0.06),
-            48,
-            false,
-          );
+          const coverPos = new THREE.Vector3(-2.34, 1.56, 1.88);
+          const coverTarget = new THREE.Vector3(0.06, 1.00, -0.06);
+          this.coverFocusDistance = coverPos.distanceTo(coverTarget);
+          this.camRig.snapImmediate(coverPos, coverTarget, 48, false);
           // Show cue stick poised gracefully behind the ivory cue ball for an iconic cover composition!
           const cue = this.sim.getCueBall();
           this.cueRig.update(0, true, cue.x, cue.z, 0.0, 0.25, 0, 0, null);
         }
+      },
+      getBounceStats: () => this.bounce.stats(),
+      setBounceEnabled: (on: boolean) => {
+        this.bounce.setEnabled(on);
+      },
+      setCamera: (
+        pos: readonly [number, number, number],
+        target: readonly [number, number, number],
+        fov = 48,
+        hideLamp = false,
+      ) => {
+        if (!this.camRig) return;
+        const p = new THREE.Vector3(pos[0], pos[1], pos[2]);
+        const t = new THREE.Vector3(target[0], target[1], target[2]);
+        this.coverFocusDistance = p.distanceTo(t);
+        this.camRig.snapImmediate(p, t, fov, hideLamp);
       },
       getState: () => ({
         phase: this.sim.phase,

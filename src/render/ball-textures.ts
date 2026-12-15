@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { BallKind } from '../sim/billiards-sim.ts';
+import { patchParlorBounceMaterial } from './parlor-bounce.ts';
 
 const SOLID_COLORS: Record<number, string> = {
   1: '#e0a51d', // rich vintage mustard-gold
@@ -239,7 +240,7 @@ export class BallMaterialLibrary {
     const hit = this.cache.get(key);
     if (hit) return hit;
 
-    let mat: THREE.Material;
+    let mat: THREE.MeshPhysicalMaterial;
     if (kind === 'cue') {
       mat = new THREE.MeshPhysicalMaterial({
         map: buildCueTexture(),
@@ -339,6 +340,7 @@ export class BallMaterialLibrary {
       });
     }
 
+    patchParlorBounceMaterial(mat);
     this.cache.set(key, mat);
     return mat;
   }

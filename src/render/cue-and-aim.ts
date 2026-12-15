@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { BALL_RADIUS, FELT_Y } from '../sim/constants.ts';
 import type { AimPrediction } from '../sim/billiards-sim.ts';
+import { patchParlorBounceMaterial } from './parlor-bounce.ts';
 
 /**
  * Handcrafted 2-Piece Inlaid Maple & Ebony Billiard Cue Stick + Honest Chalk Aiming Overlay.
@@ -126,6 +127,10 @@ export class CueAndAimRig {
       color: 0x2a699c, // Iconic Master tournament blue chalk tip!
       roughness: 0.92,
     });
+
+    for (const segMat of [matMaple, matEbony, matLinen, matBrass, matFerrule, matChalkTip]) {
+      patchParlorBounceMaterial(segMat);
+    }
 
     const addSeg = (xStart: number, xEnd: number, rStart: number, rEnd: number, mat: THREE.Material) => {
       const len = Math.abs(xEnd - xStart);

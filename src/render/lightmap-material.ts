@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { ParlorManifest } from './types.ts';
+import { patchParlorStaticSpecularBounce } from './parlor-bounce.ts';
 import { createRainyMidnightWindowMaterial } from './window-shader.ts';
 
 /**
@@ -274,12 +275,26 @@ export function applyCyclesLightmapsToParlor(
             : name.includes('ConsoleVase')
               ? 'vase'
               : 'std';
-      const cacheKey = `${srcMat.uuid}::${atlasName}::${bucket}`;
+      const isMatteStatic =
+        bucket === 'felt' ||
+        bucket === 'leather' ||
+        srcMat.name.includes('ParlorWall') ||
+        name.includes('Arch_Wall') ||
+        name.includes('Arch_North') ||
+        name.includes('Arch_Ceiling') ||
+        name.includes('Arch_Drape') ||
+        name.includes('Arch_ParlorRug');
+      const cacheKey = `${srcMat.uuid}::${atlasName}::${bucket}::${isMatteStatic ? 'm' : 'g'}`;
       const existing = clonedCache.get(cacheKey);
       if (existing) return existing;
 
       const mat = srcMat.clone();
       patchCyclesLightmapMaterial(mat, lmTex, manifest.lightmapScale, name);
+      // Chain subtle specular-only spatial bounce AFTER Cycles lightmap patching on glossy/metallic
+      // static parlor surfaces (never on matte felt or pocket leather, and zero diffuse double-counting).
+      if (!isMatteStatic) {
+        patchParlorStaticSpecularBounce(mat);
+      }
       clonedCache.set(cacheKey, mat);
       return mat;
     };

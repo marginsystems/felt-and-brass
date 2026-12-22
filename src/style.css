@@ -561,6 +561,11 @@ body,
   color: #fff3cc;
 }
 
+/* SFX and MUTE take the same room, so the row does not shift. */
+#btn-mute {
+  min-width: 46px;
+}
+
 .shots-pips {
   display: flex;
   gap: 7px;

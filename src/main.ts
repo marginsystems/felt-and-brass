@@ -306,6 +306,9 @@ class FeltAndBrassApp {
       this.updateHud();
       this.updateSpinWidget();
 
+      this.setLoading(92, 'Chalking the cue…');
+      await this.post.warmUp();
+
       this.setLoading(100, 'Welcome to the Velvet Parlor');
       this.isLoaded = true;
       if (window.__FELT__) window.__FELT__.ready = true;
@@ -1097,7 +1100,12 @@ class FeltAndBrassApp {
 
   private toggleMute(): void {
     writeStored(MUTE_KEY, this.audio.toggleMute() ? '1' : '0');
-    this.showMuteState();
+    const fade = this.elBtnMute.animate({ color: 'transparent' }, { duration: 90, fill: 'forwards' });
+    fade.onfinish = () => {
+      this.showMuteState();
+      this.elBtnMute.animate([{ color: 'transparent', offset: 0 }], { duration: 160 }); // ends on the button's own color
+      fade.cancel();
+    };
   }
 
   private showMuteState(): void {

@@ -286,6 +286,8 @@ class SceneDepthRenderPass extends Pass {
 export interface PostPipeline {
   render: (time: number, dt: number, focusDistance: number, isOverhead: boolean, slowMoAmount: number) => void;
   setSize: (width: number, height: number, pixelRatio: number) => void;
+  /** Compiles every material, hidden ones included, and draws one full frame, so play never waits for a shader. */
+  warmUp: () => Promise<void>;
   dispose: () => void;
 }
 
@@ -337,6 +339,25 @@ export function createPostPipeline(
   let smoothFocus = 2.4;
 
   return {
+    async warmUp() {
+      // Programs depend on the target they draw into, so compile for the one the game uses.
+      renderer.setRenderTarget(sceneRT);
+      const compiled = renderer.compileAsync(scene, camera);
+      renderer.setRenderTarget(null);
+      await Promise.race([compiled, new Promise((done) => setTimeout(done, 5000))]);
+
+      const before: Array<[THREE.Object3D, boolean, boolean]> = [];
+      scene.traverse((o) => {
+        before.push([o, o.visible, o.frustumCulled]);
+        o.visible = true;
+        o.frustumCulled = false;
+      });
+      composer.render();
+      for (const [o, visible, culled] of before) {
+        o.visible = visible;
+        o.frustumCulled = culled;
+      }
+    },
     render(time, dt, focusDistance, isOverhead, slowMoAmount) {
       const alpha = 1 - Math.exp(-dt * 6.5);
       smoothFocus += (THREE.MathUtils.clamp(focusDistance, 0.8, 6.0) - smoothFocus) * alpha;

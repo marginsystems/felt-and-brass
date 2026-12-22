@@ -4,6 +4,8 @@
 
 [![Listed on Open Web Arcade](https://openwebarcade.com/badge.svg)](https://openwebarcade.com/games/felt-and-brass)
 
+Open Web Arcade also lists other [open-source Three.js games](https://openwebarcade.com/engine/three-js).
+
 A Cycles-baked photorealistic 3D billiards roguelike (*Balatro* meets velvet-parlor pool) built with Three.js, WebGL2 AgX post-processing, deterministic 240 Hz TypeScript billiards physics, and 100% procedural WebAudio.
 
 ![Felt & Brass — Rainy Midnight Parlor](docs/cover.jpg)

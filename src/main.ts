@@ -24,6 +24,26 @@ import { createPostPipeline, type PostPipeline } from './render/post-pipeline.ts
 import type { ParlorManifest } from './render/types.ts';
 import { ParlorVfxSystem } from './render/vfx.ts';
 
+const MUTE_KEY = 'felt-and-brass.muted';
+const BEST_KEY = 'felt-and-brass.best-run';
+const TOUCH = window.matchMedia('(pointer: coarse)').matches;
+
+function readStored(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStored(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Private windows can refuse storage; the game plays the same without it.
+  }
+}
+
 declare global {
   interface Window {
     OWA?: {
@@ -113,6 +133,8 @@ class FeltAndBrassApp {
   private keysHeld = new Set<string>();
   private slowMoTimer: number = 0;
   private lastReportedScore: number = -1;
+  private bestRun = Math.max(0, Number(readStored(BEST_KEY)) || 0);
+  private runIsBest = false;
   private lastTime: number = performance.now();
   private elapsedTime: number = 0;
   private readonly tmpVec = new THREE.Vector3();
@@ -187,6 +209,9 @@ class FeltAndBrassApp {
     // Initialize initial rack immediately for live beauty title view!
     this.sim = new BilliardsSim(Math.floor(Math.random() * 0x7fffffff) || 0x1898f317, false);
     this.setupDailyBadge();
+    this.showBestRun();
+    this.audio.setMuted(readStored(MUTE_KEY) === '1');
+    this.showMuteState();
     this.bindUiEvents();
     this.bindInputEvents();
     this.exposeQaHarness();
@@ -205,39 +230,63 @@ class FeltAndBrassApp {
     if (el) el.textContent = `Daily Seed ${daily.displayCode}`;
   }
 
+  private showBestRun(): void {
+    const el = document.getElementById('best-run-label');
+    if (el && this.bestRun > 0) el.textContent = `Your best ${this.bestRun.toLocaleString()} pts`;
+  }
+
+  /** Saves the run if it is the best one on this device. The daily seed counts too: it is the same game. */
+  private saveBestRun(score: number): void {
+    if (score <= this.bestRun) return;
+    this.bestRun = score;
+    this.runIsBest = true;
+    writeStored(BEST_KEY, String(score));
+    this.showBestRun();
+  }
+
   private async loadParlorAssets(): Promise<void> {
     try {
       this.setLoading(12, 'Reading parlor architectural blueprint…');
       const manifestRes = await fetch('./parlor_manifest.json');
       const manifest = (await manifestRes.json()) as ParlorManifest;
 
+      // The downloads run side by side: the 8 MB parlor model used to wait for the other two.
+      const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+      const dracoLoader = new DRACOLoader();
+      dracoLoader.setDecoderPath('./draco/');
+      const gltfLoader = new GLTFLoader();
+      gltfLoader.setDRACOLoader(dracoLoader);
+      const hdrLoad = new HDRLoader().loadAsync(manifest.envHdr);
+      const lightmapLoad = loadCyclesLightMaps(manifest, maxAniso);
+      let modelShare = 0;
+      let modelStage = false;
+      const showModel = () => this.setLoading(44 + modelShare * 44, 'Dressing the mahogany parlor & tournament table…');
+      const gltfLoad = gltfLoader.loadAsync(manifest.glb, (e) => {
+        if (e.lengthComputable && e.total > 0) modelShare = Math.min(1, e.loaded / e.total);
+        if (modelStage) showModel();
+      });
+      // The first failure is handled below; this keeps a second one from being logged as unhandled.
+      void Promise.allSettled([hdrLoad, lightmapLoad, gltfLoad]);
+
       // 1. Load 360-deg Cycles indoor reflection probe HDR
       this.setLoading(26, 'Calibrating emerald lamp reflections…');
       const pmrem = new THREE.PMREMGenerator(this.renderer);
       pmrem.compileEquirectangularShader();
-      const hdrLoader = new HDRLoader();
-      const hdrTex = await hdrLoader.loadAsync(manifest.envHdr);
+      const hdrTex = await hdrLoad;
       hdrTex.mapping = THREE.EquirectangularReflectionMapping;
       const envRT = pmrem.fromEquirectangular(hdrTex);
       this.scene.environment = envRT.texture;
       hdrTex.dispose();
       pmrem.dispose();
 
-      // 2. Load Cycles HDR GI lightmaps in parallel
-      this.setLoading(44, 'Streaming Cycles path-traced lightmaps…');
-      const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-      const lightmaps = await loadCyclesLightMaps(manifest, maxAniso, (done, total) => {
-        this.setLoading(44 + Math.round((done / total) * 20), `Streaming Cycles GI atlas ${done}/${total}…`);
-      });
+      // 2. Cycles HDR GI lightmaps
+      this.setLoading(36, 'Streaming Cycles path-traced lightmaps…');
+      const lightmaps = await lightmapLoad;
 
       // 3. Load Draco-compressed parlor.glb using local offline decoder!
-      this.setLoading(68, 'Dressing the mahogany parlor & tournament table…');
-      const dracoLoader = new DRACOLoader();
-      dracoLoader.setDecoderPath('./draco/');
-      const gltfLoader = new GLTFLoader();
-      gltfLoader.setDRACOLoader(dracoLoader);
-
-      const gltf = await gltfLoader.loadAsync(manifest.glb);
+      modelStage = true;
+      showModel();
+      const gltf = await gltfLoad;
       const parlorRoot = gltf.scene;
       const { lampMeshes, windowMaterial } = applyCyclesLightmapsToParlor(parlorRoot, manifest, lightmaps);
       this.windowMaterial = windowMaterial;
@@ -317,6 +366,7 @@ class FeltAndBrassApp {
     this.isTitle = false;
     this.isPaused = false;
     this.lastReportedScore = -1;
+    this.runIsBest = false;
     this.pullPower = 0;
     this.topSpin = 0;
     this.sideSpin = 0;
@@ -419,8 +469,12 @@ class FeltAndBrassApp {
         ? `<div class="owa-score-pill">✦ ${this.sim.totalScore.toLocaleString()} PTS POSTED · ${boardLabel}</div>`
         : '';
 
+    let totalLabel = 'TOTAL RUN SCORE';
+    if (this.runIsBest) totalLabel = 'NEW BEST RUN';
+    else if (this.bestRun > 0) totalLabel = `TOTAL RUN · BEST ${this.bestRun.toLocaleString()}`;
+
     statsEl.innerHTML = `
-      <div class="stat-box"><div class="num">${this.sim.totalScore.toLocaleString()}</div><div class="lbl">TOTAL RUN SCORE</div></div>
+      <div class="stat-box"><div class="num">${this.sim.totalScore.toLocaleString()}</div><div class="lbl">${totalLabel}</div></div>
       <div class="stat-box"><div class="num">${this.sim.stats.bestShotScore.toLocaleString()}</div><div class="lbl">BEST SINGLE SHOT</div></div>
       <div class="stat-box"><div class="num">${this.sim.stats.totalPots}</div><div class="lbl">BALLS POTTED</div></div>
       <div class="stat-box"><div class="num">${this.sim.stats.bankPots} / ${this.sim.stats.glassShatters}</div><div class="lbl">BANKS / SHATTERS</div></div>
@@ -434,6 +488,7 @@ class FeltAndBrassApp {
     const score = this.sim.getLiveTotalScore();
     if (score > 0 && score !== this.lastReportedScore) {
       this.lastReportedScore = score;
+      this.saveBestRun(score);
       try {
         window.OWA?.score?.(score, {
           unit: 'pts',
@@ -750,10 +805,10 @@ class FeltAndBrassApp {
       this.elStatusHint.textContent = 'Balls rolling across the baize…';
     } else if (this.pullPower > 0.01) {
       this.elPowerPct.textContent = `${Math.round(this.pullPower * 100)}%`;
-      this.elStatusHint.textContent = 'Release to strike · Right-click or Esc to cancel';
+      this.elStatusHint.textContent = TOUCH ? 'Release to strike · Slide back up to cancel' : 'Release to strike · Right-click or Esc to cancel';
     } else {
       this.elPowerPct.textContent = 'READY';
-      this.elStatusHint.textContent = 'Drag horizontally to aim · Drag down or hold Space to shoot';
+      this.elStatusHint.textContent = TOUCH ? 'Drag sideways to aim · Drag down to shoot' : 'Drag sideways to aim · Drag down or hold Space';
     }
   }
 
@@ -1041,7 +1096,12 @@ class FeltAndBrassApp {
   }
 
   private toggleMute(): void {
-    const muted = this.audio.toggleMute();
+    writeStored(MUTE_KEY, this.audio.toggleMute() ? '1' : '0');
+    this.showMuteState();
+  }
+
+  private showMuteState(): void {
+    const muted = this.audio.isMuted();
     this.elBtnMute.textContent = muted ? 'MUTE' : 'SFX';
     this.elBtnMute.classList.toggle('active', muted);
   }

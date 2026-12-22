@@ -45,6 +45,44 @@ body,
   display: none !important;
 }
 
+/* Screens and the HUD fade instead of swapping in one frame. */
+.overlay-screen,
+.hud {
+  transition: opacity 0.32s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s;
+}
+.overlay-screen > *,
+.hud {
+  --settle: linear(0, 0.22 9%, 0.62 21%, 0.9 33%, 1.02 46%, 1.03 56%, 1.01 72%, 1);
+}
+.overlay-screen > * {
+  transition: transform 0.5s var(--settle);
+}
+.overlay-screen.hidden,
+.hud.hidden {
+  display: flex !important;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.24s ease, visibility 0s 0.24s;
+}
+.hud.hidden {
+  display: block !important;
+}
+.overlay-screen.hidden > * {
+  transform: translateY(14px);
+}
+.overlay-screen.hidden *,
+.hud.hidden * {
+  pointer-events: none;
+}
+
+/* A stroke is a drag: without this a phone browser takes it for a scroll and drops it. */
+#game-canvas,
+.spin-ball-pad,
+.plaque-power {
+  touch-action: none;
+}
+
 /* =====================================================================
    OVERLAY SCREENS (Loading, Title, Relic Draft, Pause, End Ledger)
    ===================================================================== */
@@ -924,8 +962,48 @@ body,
 @media (max-width: 780px) {
   .draft-cards {
     grid-template-columns: 1fr;
+    gap: 10px;
   }
   .plaque-score { width: 230px; }
-  .plaque-shots { width: 205px; }
+  .plaque-shots { width: 236px; }
   .plaque-power { width: 225px; }
+}
+
+/* Phones: shots on the top row (right of the arcade's own button), the ledger under it, stroke and spin side by side. */
+@media (max-width: 560px) {
+  .overlay-screen { padding: 12px; }
+  .title-card { padding: 18px 16px 16px; }
+  .title-eyebrow { letter-spacing: 0.18em; }
+  .title-controls-strip { gap: 8px 16px; }
+
+  .draft-panel,
+  .modal-card { padding: 22px 18px 18px; }
+  .draft-header { margin-bottom: 12px; }
+  .relic-card { padding: 12px 14px; gap: 4px; }
+  .relic-medallion { width: 34px; height: 34px; font-size: 16px; }
+  .relic-card-cta { margin-top: 2px; padding-top: 6px; }
+
+  .plaque { padding: 9px 11px; }
+  .plaque-shots { top: 8px; right: 8px; width: 214px; }
+  /* The caption already says how many shots are left. */
+  .plaque-shots .eyebrow-gold { display: none; }
+  .plaque-shots .icon-btn-group { flex: 1; }
+  .plaque-shots .icon-btn { flex: 1; padding: 6px 7px; }
+  .shot-pip { width: 16px; height: 16px; }
+  .shots-pips { gap: 5px; margin: 4px 0; }
+  .plaque-score { top: 104px; left: 8px; right: 8px; width: auto; }
+  .top-center-stack { top: 238px; width: calc(100vw - 16px); max-width: none; }
+  .table-banner { text-align: center; }
+
+  .bottom-left-cluster { left: 8px; bottom: 8px; right: 194px; }
+  .plaque-power { width: auto; }
+  .plaque-spin { right: 8px; bottom: 8px; width: 178px; }
+  .spin-ball-pad { width: 72px; }
+  .spin-body { gap: 9px; }
+  .spin-readout { font-size: 10px; letter-spacing: 0.04em; }
+}
+
+/* A phone has no keyboard: leave its keys out. */
+@media (pointer: coarse) {
+  .spin-keys { display: none; }
 }

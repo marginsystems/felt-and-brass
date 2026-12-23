@@ -5,9 +5,10 @@ import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 
 import { BilliardsSim, type BallState, type SimEvent } from './sim/billiards-sim.ts';
-import { BALL_RADIUS, FELT_Y, POCKETS, SHARD_RADIUS } from './sim/constants.ts';
+import { BALL_RADIUS, FELT_Y, POCKETS, SHARD_RADIUS, TABLE_HALF_D, TABLE_HALF_W } from './sim/constants.ts';
 import { getDailyParlorSeed } from './sim/prng.ts';
 import { RELIC_BY_ID, type RelicId } from './sim/relics.ts';
+import { frameSeconds, turnToward } from './sim/steady.ts';
 
 import { ParlorAudio } from './audio/parlor-audio.ts';
 import { BallMaterialLibrary } from './render/ball-textures.ts';
@@ -23,10 +24,19 @@ import { buildParlorBounceScene } from './render/parlor-bounce-scene.ts';
 import { createPostPipeline, type PostPipeline } from './render/post-pipeline.ts';
 import type { ParlorManifest } from './render/types.ts';
 import { ParlorVfxSystem } from './render/vfx.ts';
+import { setLabel } from './ui/label.ts';
 
 const MUTE_KEY = 'felt-and-brass.muted';
 const BEST_KEY = 'felt-and-brass.best-run';
-const TOUCH = window.matchMedia('(pointer: coarse)').matches;
+const SHOT_KEY = 'felt-and-brass.has-shot';
+const TOUCH = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+/** Phones draw at most 1.5 pixels per point, which keeps their graphics memory down. Computers draw at up to 2. */
+const pixelRatio = () => Math.min(window.devicePixelRatio || 1, TOUCH ? 1.5 : 2);
+
+/** The HUD is refreshed every frame; this touches the page only when a text really changes. */
+function setText(el: HTMLElement, text: string): void {
+  if (el.textContent !== text) el.textContent = text;
+}
 
 function readStored(key: string): string | null {
   try {
@@ -118,11 +128,12 @@ class FeltAndBrassApp {
 
   // Player aiming & cue pullback controls
   private aimAngle: number = 0.0;
+  private aimGoal: number | null = null; // where a tap on the table is turning the cue to
   private pullPower: number = 0.0;
   private topSpin: number = 0.0;
   private sideSpin: number = 0.0;
   private spaceCharging: boolean = false;
-  private pointerDown: boolean = false;
+  private pointerId: number | null = null;
   private pointerMode: 'none' | 'aim' | 'pull' = 'none';
   private pointerStartX: number = 0;
   private pointerStartY: number = 0;
@@ -135,7 +146,7 @@ class FeltAndBrassApp {
   private lastReportedScore: number = -1;
   private bestRun = Math.max(0, Number(readStored(BEST_KEY)) || 0);
   private runIsBest = false;
-  private lastTime: number = performance.now();
+  private lastTime: number | null = null;
   private elapsedTime: number = 0;
   private readonly tmpVec = new THREE.Vector3();
   private readonly tmpAxis = new THREE.Vector3();
@@ -176,7 +187,14 @@ class FeltAndBrassApp {
   private readonly elBtnCam = document.getElementById('btn-cam-toggle')!;
   private readonly elBtnMute = document.getElementById('btn-mute')!;
 
+  private readonly elCoach = document.getElementById('coach')!;
+  private readonly elCoachGoal = document.getElementById('coach-goal')!;
+  private readonly elCoachHow = document.getElementById('coach-how')!;
+  private readonly elCoachRules = document.getElementById('coach-rules')!;
+
   private lastRelicStripKey: string = '';
+  private lastPips: string = '';
+  private hasShot = readStored(SHOT_KEY) === '1';
 
   constructor() {
     this.shadowPlaneGeo.rotateX(-Math.PI / 2);
@@ -187,7 +205,7 @@ class FeltAndBrassApp {
       antialias: false, // SMAA + HalfFloat HDR pipeline handles crisp AA
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(pixelRatio());
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     // OpticalFilmPass performs Blender 4.4 AgX tone mapping directly in linear HDR!
     this.renderer.toneMapping = THREE.NoToneMapping;
@@ -316,7 +334,6 @@ class FeltAndBrassApp {
       this.elLoading.classList.add('hidden');
       this.elTitle.classList.remove('hidden');
 
-      this.lastTime = performance.now();
       requestAnimationFrame(this.loop);
     } catch (err) {
       console.error('[Felt & Brass] Asset load failed:', err);
@@ -390,7 +407,34 @@ class FeltAndBrassApp {
     this.elBtnCam.classList.remove('active');
   }
 
+  /** Turns the cue to the ball under the finger or pointer, or else to that spot on the table. */
+  private aimAtScreen(x: number, y: number): void {
+    const cue = this.sim.getCueBall();
+    let goal: { x: number; z: number } | null = null;
+    let nearest = TOUCH ? 34 : 24;
+    for (const b of this.sim.balls) {
+      if (b.kind === 'cue' || b.potted || b.shattered) continue;
+      this.tmpVec.set(b.x, FELT_Y + b.radius, b.z).project(this.camera);
+      if (this.tmpVec.z > 1) continue;
+      const away = Math.hypot((this.tmpVec.x * 0.5 + 0.5) * window.innerWidth - x, (0.5 - this.tmpVec.y * 0.5) * window.innerHeight - y);
+      if (away < nearest) {
+        nearest = away;
+        goal = b;
+      }
+    }
+    if (!goal) {
+      this.tmpVec.set((x / window.innerWidth) * 2 - 1, 1 - (y / window.innerHeight) * 2, 0.5).unproject(this.camera);
+      const eye = this.camera.position;
+      const reach = (FELT_Y - eye.y) / (this.tmpVec.y - eye.y);
+      const spot = { x: eye.x + (this.tmpVec.x - eye.x) * reach, z: eye.z + (this.tmpVec.z - eye.z) * reach };
+      if (reach > 0 && Math.abs(spot.x) <= TABLE_HALF_W + 0.06 && Math.abs(spot.z) <= TABLE_HALF_D + 0.06) goal = spot;
+    }
+    // Right beside the cue ball a tap says nothing about a direction.
+    if (goal && Math.hypot(goal.x - cue.x, goal.z - cue.z) > 0.12) this.aimGoal = Math.atan2(goal.z - cue.z, goal.x - cue.x);
+  }
+
   private pointAimAtNearestBall(): void {
+    this.aimGoal = null;
     const cue = this.sim.getCueBall();
     let bestDist = Infinity;
     let bestTarget: BallState | null = null;
@@ -745,32 +789,33 @@ class FeltAndBrassApp {
 
   private updateHud(): void {
     const spec = this.sim.anteSpec;
-    this.elAnteLabel.textContent = `ANTE ${spec.roman} · ${spec.title}`;
-    this.elModeBadge.textContent = this.sim.isDaily ? 'DAILY' : spec.isEndless ? 'ENDLESS' : 'RUN';
+    setText(this.elAnteLabel, `ANTE ${spec.roman} · ${spec.title}`);
+    setText(this.elModeBadge, this.sim.isDaily ? 'DAILY' : spec.isEndless ? 'ENDLESS' : 'RUN');
 
     const liveRack = this.sim.getLiveRackScore();
     const liveTotal = this.sim.getLiveTotalScore();
-    this.elRackScore.textContent = liveRack.toLocaleString();
-    this.elTargetScore.textContent = spec.targetScore.toLocaleString();
-    this.elTotalScore.textContent = liveTotal.toLocaleString();
+    setText(this.elRackScore, liveRack.toLocaleString());
+    setText(this.elTargetScore, spec.targetScore.toLocaleString());
+    setText(this.elTotalScore, liveTotal.toLocaleString());
 
     const pct = Math.min(100, (liveRack / Math.max(1, spec.targetScore)) * 100);
     this.elProgressFill.style.width = `${pct.toFixed(1)}%`;
 
-    this.elShotChips.textContent = String(this.sim.shotChips);
-    this.elShotMult.textContent = this.sim.shotMult.toFixed(1);
-    this.elShotChain.textContent = this.sim.potsThisShot >= 2 ? `${this.sim.potsThisShot}× CHAIN` : '';
+    setText(this.elShotChips, String(this.sim.shotChips));
+    setText(this.elShotMult, this.sim.shotMult.toFixed(1));
+    setText(this.elShotChain, this.sim.potsThisShot >= 2 ? `${this.sim.potsThisShot}× CHAIN` : '');
 
     // Shots pips
     const maxPips = Math.max(spec.shots, this.sim.shotsRemaining);
-    let pipHtml = '';
-    for (let i = 0; i < maxPips; i++) {
-      const spent = i >= this.sim.shotsRemaining ? ' spent' : '';
-      pipHtml += `<span class="shot-pip${spent}"></span>`;
+    if (this.elShotsPips.childElementCount !== maxPips) {
+      this.elShotsPips.innerHTML = '<span class="shot-pip"></span>'.repeat(maxPips);
+      this.lastPips = '';
     }
-    this.elShotsPips.innerHTML = pipHtml;
-    this.elShotsText.textContent =
-      this.sim.shotsRemaining === 1 ? '1 FINAL SHOT' : `${this.sim.shotsRemaining} SHOTS LEFT`;
+    if (this.lastPips !== `${this.sim.shotsRemaining}`) {
+      this.lastPips = `${this.sim.shotsRemaining}`;
+      [...this.elShotsPips.children].forEach((pip, i) => pip.classList.toggle('spent', i >= this.sim.shotsRemaining));
+    }
+    setText(this.elShotsText, this.sim.shotsRemaining === 1 ? '1 FINAL SHOT' : `${this.sim.shotsRemaining} SHOTS LEFT`);
 
     // Active Relics Strip
     const rKey = this.sim.relics.join(',');
@@ -794,8 +839,9 @@ class FeltAndBrassApp {
     if (this.sim.balls.some((b) => b.kind === 'obsidian' && !b.potted)) {
       mods.push('◆ BANK OBSIDIAN TO PURIFY');
     }
+    setText(this.elCoachRules, mods.join('  ·  ')); // the smallest window has no room for the banner
     if (mods.length > 0) {
-      this.elTableBanner.textContent = mods.join('  ·  ');
+      setText(this.elTableBanner, mods.join('  ·  '));
       this.elTableBanner.classList.remove('hidden');
     } else {
       this.elTableBanner.classList.add('hidden');
@@ -804,23 +850,35 @@ class FeltAndBrassApp {
     // Power Bar & Contextual Hint
     this.elPowerFill.style.width = `${Math.round(this.pullPower * 100)}%`;
     if (this.sim.phase === 'shooting') {
-      this.elPowerPct.textContent = 'IN PLAY';
-      this.elStatusHint.textContent = 'Balls rolling across the baize…';
+      setLabel(this.elPowerPct, 'IN PLAY');
+      setLabel(this.elStatusHint, 'Balls rolling across the baize…');
     } else if (this.pullPower > 0.01) {
-      this.elPowerPct.textContent = `${Math.round(this.pullPower * 100)}%`;
-      this.elStatusHint.textContent = TOUCH ? 'Release to strike · Slide back up to cancel' : 'Release to strike · Right-click or Esc to cancel';
+      setLabel(this.elPowerPct, `${Math.round(this.pullPower * 100)}%`, 'power');
+      setLabel(this.elStatusHint, TOUCH ? 'Let go to shoot · Slide back up to cancel' : 'Let go to shoot · Right-click or Esc to cancel');
     } else {
-      this.elPowerPct.textContent = 'READY';
-      this.elStatusHint.textContent = TOUCH ? 'Drag sideways to aim · Drag down to shoot' : 'Drag sideways to aim · Drag down or hold Space';
+      setLabel(this.elPowerPct, 'READY');
+      setLabel(this.elStatusHint, TOUCH ? 'Tap a ball or drag sideways to aim' : 'Click a ball or drag sideways to aim');
     }
+    this.updateCoach();
+  }
+
+  /** Before the first shot at a rack: what to score, and for somebody who has never shot, how. */
+  private updateCoach(): void {
+    const sim = this.sim;
+    const show = sim.phase === 'aiming' && sim.shotIndexInRack === 0 && this.pullPower < 0.02 && !this.isTitle;
+    this.elCoach.classList.toggle('hidden', !show);
+    if (!show) return;
+    setText(this.elCoachGoal, `Score ${sim.anteSpec.targetScore.toLocaleString()} in ${sim.shotsRemaining} shots`);
+    setText(
+      this.elCoachHow,
+      this.hasShot ? '' : TOUCH ? 'Tap a ball to aim. Pull down and let go to shoot.' : 'Click a ball to aim. Drag down and let go to shoot, or hold Space.',
+    );
   }
 
   private updateSpinWidget(): void {
-    // Map sideSpin [-1..1] -> X, topSpin [-1..1] -> -Y inside 72px ball pad (max offset 24px)
-    const px = 36 + this.sideSpin * 23;
-    const py = 36 - this.topSpin * 23;
-    this.elSpinDot.style.left = `${px}px`;
-    this.elSpinDot.style.top = `${py}px`;
+    // Map sideSpin [-1..1] -> X, topSpin [-1..1] -> -Y, in shares of the pad: it is smaller on phones.
+    this.elSpinDot.style.left = `${50 + this.sideSpin * 32}%`;
+    this.elSpinDot.style.top = `${50 - this.topSpin * 32}%`;
 
     if (this.topSpin > 0.18) this.elSpinVert.textContent = `FOLLOW ${Math.round(this.topSpin * 100)}%`;
     else if (this.topSpin < -0.18) this.elSpinVert.textContent = `DRAW ${Math.round(-this.topSpin * 100)}%`;
@@ -885,6 +943,10 @@ class FeltAndBrassApp {
       if (len > 1) {
         this.sideSpin = nx / len;
         this.topSpin = ny / len;
+      } else if (len < 0.16) {
+        // Close to the middle means the middle: phones have no room for the CENTER button.
+        this.sideSpin = 0;
+        this.topSpin = 0;
       } else {
         this.sideSpin = nx;
         this.topSpin = ny;
@@ -937,7 +999,7 @@ class FeltAndBrassApp {
 
   private bindInputEvents(): void {
     window.addEventListener('resize', () => {
-      const pr = Math.min(window.devicePixelRatio || 1, 2);
+      const pr = pixelRatio();
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();
       this.renderer.setPixelRatio(pr);
@@ -958,9 +1020,9 @@ class FeltAndBrassApp {
         this.cancelPullback();
         return;
       }
-      if (e.button !== 0) return;
+      if (e.button !== 0 || this.pointerId !== null) return;
       this.audio.unlock();
-      this.pointerDown = true;
+      this.pointerId = e.pointerId;
       this.pointerMode = 'none';
       this.pointerStartX = e.clientX;
       this.pointerStartY = e.clientY;
@@ -970,7 +1032,7 @@ class FeltAndBrassApp {
     });
 
     this.canvas.addEventListener('pointermove', (e) => {
-      if (!this.pointerDown || !this.canAimNow()) return;
+      if (this.pointerId !== e.pointerId || !this.canAimNow()) return;
       const dxTotal = e.clientX - this.pointerStartX;
       const dyTotal = e.clientY - this.pointerStartY;
 
@@ -985,23 +1047,33 @@ class FeltAndBrassApp {
       if (this.pointerMode === 'aim') {
         const fine = e.shiftKey ? 0.24 : 1.0;
         const deltaX = e.clientX - this.pointerLastX;
+        this.aimGoal = null;
         this.aimAngle += deltaX * 0.0046 * fine;
         this.pointerLastX = e.clientX;
       } else if (this.pointerMode === 'pull') {
-        this.pullPower = THREE.MathUtils.clamp((dyTotal - 10) / 190, 0.0, 1.0);
+        // A full stroke fits a small window too.
+        this.pullPower = THREE.MathUtils.clamp((dyTotal - 10) / Math.min(190, window.innerHeight * 0.4), 0.0, 1.0);
       }
     });
 
     this.canvas.addEventListener('pointerup', (e) => {
-      if (!this.pointerDown) return;
-      this.pointerDown = false;
+      if (this.pointerId !== e.pointerId) return;
+      this.pointerId = null;
       this.canvas.releasePointerCapture(e.pointerId);
       if (this.pointerMode === 'pull' && this.pullPower >= 0.06) {
         this.executeStrike();
       } else {
+        const tapped = Math.hypot(e.clientX - this.pointerStartX, e.clientY - this.pointerStartY) < 12;
+        if (this.pointerMode === 'none' && tapped && this.canAimNow()) this.aimAtScreen(e.clientX, e.clientY);
         this.pullPower = 0;
       }
       this.pointerMode = 'none';
+    });
+
+    this.canvas.addEventListener('pointercancel', (e) => {
+      if (this.pointerId !== e.pointerId) return;
+      this.pointerId = null;
+      this.cancelPullback();
     });
 
     window.addEventListener('keydown', (e) => {
@@ -1079,6 +1151,12 @@ class FeltAndBrassApp {
 
   private executeStrike(): void {
     const cue = this.sim.getCueBall();
+    if (this.aimGoal !== null) this.aimAngle = this.aimGoal;
+    this.aimGoal = null;
+    if (!this.hasShot) {
+      this.hasShot = true;
+      writeStored(SHOT_KEY, '1');
+    }
     const power = Math.max(0.08, Math.min(1.0, this.pullPower));
     this.cueRig.triggerStrike(cue.x, cue.z, this.aimAngle, power);
     this.sim.strike({
@@ -1124,6 +1202,11 @@ class FeltAndBrassApp {
     if (!this.canAimNow()) return;
     const fine = this.keysHeld.has('ShiftLeft') || this.keysHeld.has('ShiftRight') ? 0.25 : 1.0;
 
+    if (this.aimGoal !== null) {
+      this.aimAngle = turnToward(this.aimAngle, this.aimGoal, dt);
+      if (this.aimAngle === this.aimGoal) this.aimGoal = null;
+    }
+    if (['KeyA', 'ArrowLeft', 'KeyD', 'ArrowRight'].some((k) => this.keysHeld.has(k))) this.aimGoal = null;
     if (this.keysHeld.has('KeyA') || this.keysHeld.has('ArrowLeft')) {
       this.aimAngle -= 1.25 * fine * dt;
     }
@@ -1170,7 +1253,7 @@ class FeltAndBrassApp {
 
   private readonly loop = (now: number): void => {
     requestAnimationFrame(this.loop);
-    const rawDt = Math.min((now - this.lastTime) / 1000, 0.05);
+    const rawDt = frameSeconds(now, this.lastTime);
     this.lastTime = now;
     if (!this.isLoaded) return;
 

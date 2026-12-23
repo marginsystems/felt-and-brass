@@ -296,7 +296,7 @@ export function createPostPipeline(
   scene: THREE.Scene,
   camera: THREE.PerspectiveCamera,
 ): PostPipeline {
-  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  const pixelRatio = renderer.getPixelRatio();
   const w = Math.max(2, Math.floor(window.innerWidth * pixelRatio));
   const h = Math.max(2, Math.floor(window.innerHeight * pixelRatio));
 

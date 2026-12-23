@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%230c4a2e' stroke='%23e5be5e' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='13' fill='%23f6eed9'/%3E%3Ctext x='32' y='38' text-anchor='middle' font-family='Georgia,serif' font-weight='bold' font-size='18' fill='%23121210'%3E8%3C/text%3E%3C/svg%3E" />
     <title>FELT &amp; BRASS — Parlor Billiards Roguelike</title>
   </head>
@@ -50,10 +50,12 @@
             </button>
           </div>
           <div class="title-controls-strip">
-            <span><strong>Mouse / A·D</strong> Aim</span>
-            <span><strong>Drag Back / Space</strong> Strike</span>
-            <span><strong>W·S·Q·E</strong> English Spin</span>
-            <span><strong>V / Tab</strong> Overhead</span>
+            <span class="for-keys"><strong>Click a ball / A·D</strong> Aim</span>
+            <span class="for-keys"><strong>Drag down / Space</strong> Shoot</span>
+            <span class="for-keys"><strong>W·S·Q·E</strong> Spin</span>
+            <span class="for-keys"><strong>V / Tab</strong> From above</span>
+            <span class="for-touch"><strong>Tap a ball</strong> Aim</span>
+            <span class="for-touch"><strong>Pull down, let go</strong> Shoot</span>
           </div>
         </div>
       </div>
@@ -118,8 +120,15 @@
               <div id="hud-power-fill" class="power-fill"></div>
               <div class="power-ticks"></div>
             </div>
-            <div id="hud-status-hint" class="status-hint">Drag sideways to aim · Drag down or hold Space</div>
+            <div id="hud-status-hint" class="status-hint">Click a ball or drag sideways to aim</div>
           </div>
+        </div>
+
+        <!-- Before the first shot at a rack: the goal, and for a new player how to shoot -->
+        <div id="coach" class="coach hidden" aria-live="polite">
+          <b id="coach-goal"></b>
+          <span id="coach-how"></span>
+          <span id="coach-rules" class="coach-rules"></span>
         </div>
 
         <!-- Bottom-Right: Interactive Cue-Ball English / Spin Widget -->
@@ -173,16 +182,20 @@
           <div class="title-eyebrow">PARLOR PAUSED</div>
           <h2 class="draft-title">INTERMISSION</h2>
           <div class="controls-grid">
-            <div><strong>Aim</strong><span>Mouse drag / A·D (Shift = fine)</span></div>
-            <div><strong>Shoot</strong><span>Pull down + release / Hold Space</span></div>
-            <div><strong>Cancel Stroke</strong><span>Right-click or Esc</span></div>
-            <div><strong>English Spin</strong><span>Click cue pad or W·S / Q·E</span></div>
-            <div><strong>Camera View</strong><span>V or Tab (Low ↔ Overhead)</span></div>
-            <div><strong>Shortcuts</strong><span>R Restart · M Mute · P Pause</span></div>
+            <div class="for-keys"><strong>Aim</strong><span>Click a ball, drag sideways, or A·D (Shift = fine)</span></div>
+            <div class="for-keys"><strong>Shoot</strong><span>Drag down and let go, or hold Space</span></div>
+            <div class="for-keys"><strong>Cancel Stroke</strong><span>Right-click or Esc</span></div>
+            <div class="for-keys"><strong>English Spin</strong><span>Click the cue ball pad, or W·S / Q·E</span></div>
+            <div class="for-keys"><strong>Camera View</strong><span>V or Tab</span></div>
+            <div class="for-keys"><strong>Shortcuts</strong><span>R Restart · M Mute · P Pause</span></div>
+            <div class="for-touch"><strong>Aim</strong><span>Tap a ball, or drag sideways</span></div>
+            <div class="for-touch"><strong>Shoot</strong><span>Pull down and let go</span></div>
+            <div class="for-touch"><strong>Cancel Stroke</strong><span>Slide back up</span></div>
+            <div class="for-touch"><strong>Spin</strong><span>Touch the cue ball pad off its middle</span></div>
           </div>
           <div class="modal-actions">
             <button id="btn-resume" class="brass-btn primary" type="button">RESUME TABLE</button>
-            <button id="btn-restart-pause" class="brass-btn secondary" type="button">NEW RUN (R)</button>
+            <button id="btn-restart-pause" class="brass-btn secondary" type="button"><span>NEW RUN<b class="for-keys"> (R)</b></span></button>
             <button id="btn-title-pause" class="brass-btn subtle" type="button">TITLE PARLOR</button>
           </div>
         </div>
@@ -201,7 +214,7 @@
           <div id="end-stats" class="end-stats"></div>
           <div class="modal-actions">
             <button id="btn-endless" class="brass-btn primary hidden" type="button">ENTER ENDLESS PARLOR</button>
-            <button id="btn-play-again" class="brass-btn primary" type="button">PLAY AGAIN (R)</button>
+            <button id="btn-play-again" class="brass-btn primary" type="button"><span>PLAY AGAIN<b class="for-keys"> (R)</b></span></button>
             <button id="btn-end-daily" class="brass-btn secondary" type="button">TRY DAILY PARLOR</button>
           </div>
         </div>

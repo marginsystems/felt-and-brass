@@ -24,7 +24,7 @@ A Cycles-baked photorealistic 3D billiards roguelike (*Balatro* meets velvet-par
 ## Controls
 | Action | Input |
 |---|---|
-| Aim | Mouse drag left/right, or `A` / `D` (`←` / `→`) — hold `Shift` for fine precision |
+| Aim | Click or tap a ball, drag left/right, or `A` / `D` (`←` / `→`); hold `Shift` for fine precision |
 | Cue Power & Strike | Drag downward & release, drag the Brass Power Gauge, or hold & release `Space` |
 | Cancel Stroke | Right-click or `Esc` while pulling back |
 | Cue-Ball English Spin | Click/drag bottom-right cue ball pad, or `W`/`S` (follow/draw), `Q`/`E` (side), `C` (center) |

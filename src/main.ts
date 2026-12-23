@@ -1020,7 +1020,9 @@ class FeltAndBrassApp {
         this.cancelPullback();
         return;
       }
-      if (e.button !== 0 || this.pointerId !== null) return;
+      // The same pointer pressing again means its release was missed, for example in another window.
+      if (e.button !== 0 || (this.pointerId !== null && this.pointerId !== e.pointerId)) return;
+      this.cancelPullback();
       this.audio.unlock();
       this.pointerId = e.pointerId;
       this.pointerMode = 'none';
@@ -1070,11 +1072,13 @@ class FeltAndBrassApp {
       this.pointerMode = 'none';
     });
 
-    this.canvas.addEventListener('pointercancel', (e) => {
+    const dropPointer = (e: PointerEvent) => {
       if (this.pointerId !== e.pointerId) return;
       this.pointerId = null;
       this.cancelPullback();
-    });
+    };
+    this.canvas.addEventListener('pointercancel', dropPointer);
+    this.canvas.addEventListener('lostpointercapture', dropPointer);
 
     window.addEventListener('keydown', (e) => {
       // Prevent browser scrolling / focus tabbing on gameplay keys!

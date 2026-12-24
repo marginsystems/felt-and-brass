@@ -334,6 +334,23 @@ body,
   margin-right: 4px;
 }
 
+/* The studio line. It leaves at once with the title, so it takes no key or click during play. */
+.maker {
+  display: block;
+  width: max-content;
+  margin: 8px auto -4px;
+  padding: 3px 8px;
+  font-size: 12px;
+  line-height: 1.2;
+  letter-spacing: 0.05em;
+  color: var(--ivory-muted);
+  text-decoration: none;
+}
+.maker b { font-weight: 600; }
+.maker:hover,
+.maker:focus-visible { color: var(--brass-bright); }
+.overlay-screen.hidden .maker { visibility: hidden; }
+
 /* =====================================================================
    ACTIVE PARLOR HUD (Brushed Brass & Deep Emerald Enamel Plaques)
    ===================================================================== */

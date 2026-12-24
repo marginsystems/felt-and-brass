@@ -195,4 +195,4 @@ else if (!b.potted && dt > 0) {
 
 ## Credit
 
-`LICENSE` (MIT) and every copyright line stay as they are. `ASSETS.md`, the list of credits, stays in the repository. Add your own name next to them, not in their place.
+`LICENSE` (MIT) and every copyright line stay as they are. `ASSETS.md`, the list of credits, stays in the repository. Add your own name next to them, not in their place. The title screen says "Built by Mergestorm" in the link `#maker` in `index.html`: please keep it and add your own name beside it.

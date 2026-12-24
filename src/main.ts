@@ -59,6 +59,7 @@ declare global {
   interface Window {
     OWA?: {
       score?: (value: number, opts?: { unit?: string; board?: string }) => void;
+      open?: (url: string) => boolean;
     };
     __FELT__?: {
       ready: boolean;
@@ -898,6 +899,14 @@ class FeltAndBrassApp {
   private bindUiEvents(): void {
     document.getElementById('btn-play-run')!.addEventListener('click', () => this.startNewRun(false));
     document.getElementById('btn-play-daily')!.addEventListener('click', () => this.startNewRun(true));
+    // The arcade's frame blocks new tabs, so there the arcade opens the link. Enter on it must not start a run.
+    const maker = document.getElementById('maker') as HTMLAnchorElement;
+    maker.addEventListener('click', (e) => {
+      if (window.OWA?.open?.(maker.href)) e.preventDefault();
+    });
+    maker.addEventListener('keydown', (e) => {
+      if (e.code === 'Enter' || e.code === 'NumpadEnter') e.stopPropagation();
+    });
     document.getElementById('btn-play-again')!.addEventListener('click', () => this.startNewRun(this.sim.isDaily));
     document.getElementById('btn-end-daily')!.addEventListener('click', () => this.startNewRun(true));
     document.getElementById('btn-endless')!.addEventListener('click', () => {

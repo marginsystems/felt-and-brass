@@ -181,7 +181,8 @@ else if (!b.potted && dt > 0) {
 ## Keep it working
 
 - **Paths stay relative** (`./models/...`, never `/models/...`): the game runs from a subfolder. No requests to other servers, so no fonts, scripts or pictures from a CDN.
-- **No camera, no multiplayer server, no storage** in a remix. This game needs none of them: `readStored` and `writeStored` in `src/main.ts` fail quietly, so leave them as they are.
+- **No camera and no multiplayer server** in a remix. This game needs neither.
+- **Saves work** on the arcade: it keeps `localStorage` for each game and player. Use `readStored` and `writeStored` in `src/main.ts`, which fail quietly where it is missing.
 - **Phones**: tap to aim, pull down to shoot. Look at your remix at 390 x 844 and 844 x 390 too.
 - **Looks unused, is needed**: `public/draco/` (unpacks the model), `public/parlor_manifest.json` (which light belongs to which part), `src/three-kit/bounce-light/worker.ts`, `window.OWA` (the arcade's score) and `window.__FELT__` (test hooks), both in `src/main.ts`.
 

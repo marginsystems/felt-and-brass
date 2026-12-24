@@ -1,3 +1,4 @@
+import { REMIX } from '../remix.config.ts';
 import {
   BALL_RADIUS,
   BUMPER_RADIUS,
@@ -29,6 +30,7 @@ import {
 } from './constants.ts';
 import { SeededRng } from './prng.ts';
 import {
+  LAST_ANTE,
   RELICS,
   getAnteSpec,
   type AnteSpec,
@@ -212,7 +214,7 @@ export class BilliardsSim {
 
   /** Effective pocket drop radius accounting for Gilded Corner Jaws relic. */
   getPocketDropRadius(pocket: PocketDef): number {
-    return pocket.radius * (this.hasRelic('gilded_jaws') ? 1.16 : 1.0);
+    return pocket.radius * (this.hasRelic('gilded_jaws') ? REMIX.relicPower.pocketScale : 1.0);
   }
 
   /** Current live score including active in-progress shot combo (for live HUD & OWA scoreboard). */
@@ -269,8 +271,8 @@ export class BilliardsSim {
     // Configure optional central Brass Bumper Pin
     if (this.anteSpec.hasNativeBumper || this.hasRelic('brass_bumper')) {
       this.bumper = {
-        x: -0.05,
-        z: 0.0,
+        x: REMIX.bumper.x,
+        z: REMIX.bumper.z,
         radius: BUMPER_RADIUS,
         pulse: 0,
       };
@@ -320,8 +322,8 @@ export class BilliardsSim {
       }
     };
 
-    const extraGlass = this.hasRelic('crystal_rack') ? 2 : 0;
-    const extraMagnet = this.hasRelic('lodestone_core') ? 2 : 0;
+    const extraGlass = this.hasRelic('crystal_rack') ? REMIX.relicPower.extraGlass : 0;
+    const extraMagnet = this.hasRelic('lodestone_core') ? REMIX.relicPower.extraMagnets : 0;
 
     assignSpecial('gold', spec.goldCount);
     assignSpecial('glass', spec.glassCount + extraGlass);
@@ -430,7 +432,7 @@ export class BilliardsSim {
 
   private createBall(id: number, number: number, kind: BallKind, x: number, z: number): BallState {
     let mass = 1.0;
-    let baseChips = 100;
+    let baseChips = REMIX.balls.chips;
     let radius = BALL_RADIUS;
     let lifeRemaining = 0;
 
@@ -440,23 +442,23 @@ export class BilliardsSim {
         baseChips = 0;
         break;
       case 'iron8':
-        mass = 2.8;
-        baseChips = 180;
+        mass = REMIX.balls.iron.mass;
+        baseChips = REMIX.balls.iron.chips;
         break;
       case 'gold':
-        mass = 1.18;
-        baseChips = 250;
+        mass = REMIX.balls.gold.mass;
+        baseChips = REMIX.balls.gold.chips;
         break;
       case 'glass':
-        mass = 0.85;
-        baseChips = 300;
+        mass = REMIX.balls.glass.mass;
+        baseChips = REMIX.balls.glass.chips;
         break;
       case 'magnet':
-        mass = 1.15;
-        baseChips = 150;
+        mass = REMIX.balls.magnet.mass;
+        baseChips = REMIX.balls.magnet.chips;
         break;
       case 'obsidian':
-        mass = 1.35;
+        mass = REMIX.balls.obsidian.mass;
         baseChips = 140;
         break;
       case 'phantom':
@@ -465,13 +467,13 @@ export class BilliardsSim {
         break;
       case 'shard':
         mass = 0.28;
-        baseChips = 90;
+        baseChips = REMIX.balls.shardChips;
         radius = SHARD_RADIUS;
-        lifeRemaining = 2.4;
+        lifeRemaining = REMIX.balls.shardSeconds;
         break;
       default:
         mass = 1.0;
-        baseChips = 100;
+        baseChips = REMIX.balls.chips;
     }
 
     return {
@@ -515,7 +517,7 @@ export class BilliardsSim {
 
     this.shotIndexInRack += 1;
     const isHeavyBreak = this.shotIndexInRack === 1 && this.hasRelic('cast_iron_break');
-    cue.mass = isHeavyBreak ? 2.2 : 1.0;
+    cue.mass = isHeavyBreak ? REMIX.relicPower.breakMass : 1.0;
     this.castIronUsedThisShot = false;
 
     cue.vx = dx * speed;
@@ -525,10 +527,10 @@ export class BilliardsSim {
     // Center hit (topSpin=0) starts as a true stun strike (wx=0, wz=0) so short/medium shots stop cleanly
     // while cloth sliding friction naturally transitions long shots into pure rolling.
     // Positive topSpin drives follow; negative topSpin drives reverse backspin draw!
-    const spinFactor = topSpin * 2.35;
+    const spinFactor = topSpin * REMIX.shot.topSpin;
     cue.wx = (cue.vz / cue.radius) * spinFactor;
     cue.wz = (-cue.vx / cue.radius) * spinFactor;
-    cue.wy = sideSpin * 28.0 * Math.pow(p, 0.85);
+    cue.wy = sideSpin * REMIX.shot.sideSpin * Math.pow(p, 0.85);
 
     // Reset per-shot tracking
     this.shotChips = 0;
@@ -709,9 +711,11 @@ export class BilliardsSim {
           const pt = this.drawTrail[i];
           if (Math.hypot(b.x - pt.x, b.z - pt.z) < 0.048) {
             b.crossedDrawTrailThisShot = true;
-            this.shotChips += 80;
-            this.shotMult = roundMult(this.shotMult + 0.5);
-            this.emit({ type: 'draw_trail_boost', x: b.x, z: b.z, chips: 80, multAdd: 0.5, ballId: b.id });
+            const chips = REMIX.relicPower.drawTrailChips;
+            const multAdd = REMIX.relicPower.drawTrailMult;
+            this.shotChips += chips;
+            this.shotMult = roundMult(this.shotMult + multAdd);
+            this.emit({ type: 'draw_trail_boost', x: b.x, z: b.z, chips, multAdd, ballId: b.id });
             break;
           }
         }
@@ -805,8 +809,8 @@ export class BilliardsSim {
             b.vz += (kick - vn) * nz;
             bm.pulse = 1.0;
             this.stats.bumperHits += 1;
-            const chips = 120;
-            const multAdd = 1.0;
+            const chips = REMIX.bumper.chips;
+            const multAdd = REMIX.bumper.mult;
             this.shotChips += chips;
             this.shotMult = roundMult(this.shotMult + multAdd);
             this.emit({ type: 'bumper_hit', x: bm.x, z: bm.z, speed: -vn, chips, multAdd });
@@ -962,7 +966,7 @@ export class BilliardsSim {
         otherBall.touchedByCueThisShot = true;
         if (previouslyTouchedCount >= 1 && !this.caromTriggeredThisShot) {
           this.caromTriggeredThisShot = true;
-          this.shotChips += 45;
+          this.shotChips += REMIX.scoring.caromChips;
         }
       }
 
@@ -977,12 +981,12 @@ export class BilliardsSim {
           const dz = target.z - cz;
           const d = Math.hypot(dx, dz);
           if (d > 0.001 && d < 0.44) {
-            const kick = 0.95 * (1.0 - d / 0.44);
+            const kick = REMIX.relicPower.shockwaveSpeed * (1.0 - d / 0.44);
             target.vx += (dx / d) * kick;
             target.vz += (dz / d) * kick;
           }
         }
-        this.shotChips += 75;
+        this.shotChips += REMIX.relicPower.shockwaveChips;
         this.emit({ type: 'shockwave', x: cx, z: cz });
       }
 
@@ -1023,8 +1027,8 @@ export class BilliardsSim {
   }
 
   private spawnGlassShards(glassBall: BallState, impactVx: number, impactVz: number): void {
-    const chips = 280;
-    const multAdd = 0.5;
+    const chips = REMIX.balls.glassBreakChips;
+    const multAdd = REMIX.balls.glassBreakMult;
     this.shotChips += chips;
     this.shotMult = roundMult(this.shotMult + multAdd);
     this.stats.glassShatters += 1;
@@ -1081,18 +1085,18 @@ export class BilliardsSim {
       if (this.hasRelic('parlor_insurance') && !this.insuranceUsedThisRack) {
         this.insuranceUsedThisRack = true;
         this.shotsRemaining += 1;
-        this.shotChips += 100;
-        this.emit({ type: 'scratch', x: pocket.x, z: pocket.z, insured: true, chipsDelta: 100 });
+        this.shotChips += REMIX.relicPower.insuranceChips;
+        this.emit({ type: 'scratch', x: pocket.x, z: pocket.z, insured: true, chipsDelta: REMIX.relicPower.insuranceChips });
       } else {
-        this.shotChips = Math.max(0, this.shotChips - 80);
-        this.emit({ type: 'scratch', x: pocket.x, z: pocket.z, insured: false, chipsDelta: -80 });
+        this.shotChips = Math.max(0, this.shotChips - REMIX.scoring.scratchPenalty);
+        this.emit({ type: 'scratch', x: pocket.x, z: pocket.z, insured: false, chipsDelta: -REMIX.scoring.scratchPenalty });
       }
       return;
     }
 
     // Crystal Shard pocketed -> bonus scoring shimmer!
     if (ball.kind === 'shard') {
-      this.shotChips += 90;
+      this.shotChips += ball.baseChips;
       this.emit({
         type: 'pocket_pot',
         x: pocket.x,
@@ -1100,7 +1104,7 @@ export class BilliardsSim {
         pocketId: pocket.id,
         ballId: ball.id,
         kind: ball.kind,
-        chipsDelta: 90,
+        chipsDelta: ball.baseChips,
         multDelta: 0,
         multFactor: 1,
         railBounces: ball.railBounces,
@@ -1131,32 +1135,32 @@ export class BilliardsSim {
       if (banks > 0) {
         // Banked Obsidian purifies the curse into a huge reward!
         purifiedObsidian = true;
-        chipsDelta = 320;
-        multDelta += 1.5;
+        chipsDelta = REMIX.balls.obsidian.bankedChips;
+        multDelta += REMIX.balls.obsidian.bankedMult;
       } else {
         // Direct Obsidian pot triggers curse!
         cursedObsidian = true;
-        chipsDelta = -150;
+        chipsDelta = -REMIX.balls.obsidian.curseChips;
       }
     } else {
       // Bank multiplier
       if (banks > 0) {
-        const perBank = this.hasRelic('ricochet_chalk') ? 2.0 : 0.75;
+        const perBank = this.hasRelic('ricochet_chalk') ? REMIX.relicPower.ricochetBankMult : REMIX.scoring.bankMult;
         multDelta += banks * perBank;
       }
       if (isCornerBank) {
-        multDelta += 1.5; // Brings corner bank bonus to 2.5x+!
+        multDelta += REMIX.relicPower.cornerBankMult; // Brings corner bank bonus to 2.5x+!
       }
     }
 
     // Multi-pot chain bonus
     if (this.potsThisShot >= 2) {
-      multDelta += 0.5 * (this.potsThisShot - 1);
+      multDelta += REMIX.scoring.chainMult * (this.potsThisShot - 1);
     }
 
     // Golden Pocket doubles total shot multiplier!
     if (isGolden && !cursedObsidian) {
-      multFactor = 2.0;
+      multFactor = REMIX.scoring.goldenPocketFactor;
     }
 
     this.shotChips = Math.max(0, this.shotChips + chipsDelta);
@@ -1183,7 +1187,7 @@ export class BilliardsSim {
     // Vampiric Combo relic: 2+ pots in a single shot refunds +1 shot!
     if (this.hasRelic('vampiric_combo') && this.potsThisShot >= 2 && !this.vampiricRefundedThisShot) {
       this.vampiricRefundedThisShot = true;
-      this.shotsRemaining += 1;
+      this.shotsRemaining += REMIX.relicPower.refundShots;
       this.emit({ type: 'vampiric_refund', x: pocket.x, z: pocket.z });
     }
   }
@@ -1254,9 +1258,9 @@ export class BilliardsSim {
     const targetMet = this.rackScore >= this.anteSpec.targetScore;
     const tableCleared = remainingValuable.length === 0;
 
-    if (targetMet || (tableCleared && this.rackScore >= Math.round(this.anteSpec.targetScore * 0.75))) {
-      // Ante Cleared! Award Unused Shots Bonus (+150 per remaining shot)
-      const unusedBonus = this.shotsRemaining * 150 + (tableCleared ? 200 : 0);
+    if (targetMet || (tableCleared && this.rackScore >= Math.round(this.anteSpec.targetScore * REMIX.scoring.clearTableShare))) {
+      // Ante Cleared! Award Unused Shots Bonus (for each remaining shot)
+      const unusedBonus = this.shotsRemaining * REMIX.scoring.unusedShotBonus + (tableCleared ? REMIX.scoring.clearTableBonus : 0);
       this.rackScore += unusedBonus;
       this.totalScore += unusedBonus;
       this.stats.antesCleared += 1;
@@ -1269,7 +1273,7 @@ export class BilliardsSim {
         totalScore: this.totalScore,
       });
 
-      if (this.ante === 8) {
+      if (this.ante === LAST_ANTE) {
         this.phase = 'victory_choice';
       } else {
         this.prepareRelicDraft();
@@ -1340,7 +1344,7 @@ export class BilliardsSim {
     if (relicId) {
       this.addRelic(relicId);
     } else {
-      this.totalScore += 180;
+      this.totalScore += REMIX.scoring.declineRelicBonus;
     }
     this.draftChoices = [];
     this.setupAnte(this.ante + 1);

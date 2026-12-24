@@ -1,3 +1,5 @@
+import { REMIX } from '../remix.config.ts';
+
 /**
  * FELT & BRASS — 100% Pure MIT Procedural WebAudio Parlor Soundscape.
  *
@@ -30,7 +32,7 @@ export class ParlorAudio {
       if (!AudioCtx) return;
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.muted ? 0 : 0.78;
+      this.masterGain.gain.value = this.muted ? 0 : REMIX.sound.volume;
       this.masterGain.connect(this.ctx.destination);
       this.noiseBuffer = this.createNoiseBuffer(this.ctx, 1.5);
       this.startRoomTone();
@@ -43,7 +45,7 @@ export class ParlorAudio {
   setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.78, this.ctx.currentTime, 0.03);
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : REMIX.sound.volume, this.ctx.currentTime, 0.03);
     }
   }
 
@@ -74,7 +76,7 @@ export class ParlorAudio {
     filter.Q.value = 0.7;
 
     this.roomGain = this.ctx.createGain();
-    this.roomGain.gain.value = 0.022;
+    this.roomGain.gain.value = REMIX.sound.roomTone;
 
     src.connect(filter);
     filter.connect(this.roomGain);
@@ -221,7 +223,7 @@ export class ParlorAudio {
     knock.stop(now + 0.22);
 
     // 2. Ascending vintage parlor vibraphone chime scaled by combo chain & banks!
-    const scale = [261.63, 329.63, 392.0, 493.88, 587.33, 659.25, 783.99, 987.77]; // Cmaj9 jazz parlor chord
+    const scale = REMIX.sound.chime; // Cmaj9 jazz parlor chord
     const baseIdx = Math.min(scale.length - 3, Math.max(0, chainCount - 1 + bankCount));
     const notes = isGolden
       ? [scale[baseIdx], scale[baseIdx + 1], scale[baseIdx + 2], scale[baseIdx + 2] * 1.5]

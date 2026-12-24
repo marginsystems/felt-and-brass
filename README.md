@@ -46,5 +46,8 @@ Requires Blender 4.4+ and CC0 Poly Haven assets in `assets_raw/`:
 /Applications/Blender.app/Contents/MacOS/Blender --background --python blender/build_and_bake.py
 ```
 
+## Remix it
+Make it your own: change the balls, the relics, the racks or the rules, by hand or with an AI agent. [REMIX.md](REMIX.md) explains how, the fun values are in [`src/remix.config.ts`](src/remix.config.ts), and [openwebarcade.com/games/felt-and-brass/remix](https://openwebarcade.com/games/felt-and-brass/remix) shows how to publish your version.
+
 ## License
 MIT License — see [LICENSE](LICENSE). External CC0 asset attributions are listed in [ASSETS.md](ASSETS.md).

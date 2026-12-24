@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { REMIX } from '../remix.config.ts';
 import type { ParlorManifest } from './types.ts';
 import { patchParlorStaticSpecularBounce } from './parlor-bounce.ts';
 import { createRainyMidnightWindowMaterial } from './window-shader.ts';
@@ -37,7 +38,7 @@ export function patchCyclesLightmapMaterial(
 
   // Deep velvety tournament emerald wool baize: zero milky sheen -> sumptuous deep emerald from EVERY angle!
   if (isFelt) {
-    mat.color.setRGB(0.15, 0.56, 0.28);
+    mat.color.setRGB(...REMIX.look.clothTint);
     mat.roughnessMap = null;
     mat.roughness = 0.96;
     mat.metalness = 0.0;
@@ -60,7 +61,7 @@ export function patchCyclesLightmapMaterial(
     mat.lightMapIntensity = lightmapScale * Math.PI * 0.82;
   } else if (isMahogany) {
     // Rich dark antique hand-rubbed cherry-mahogany satin wood (clear roughnessMap so it never turns into a green/blue mirror!)
-    mat.color.setRGB(0.48, 0.20, 0.11);
+    mat.color.setRGB(...REMIX.look.woodTint);
     mat.roughnessMap = null;
     mat.metalnessMap = null;
     mat.roughness = 0.52;
@@ -198,8 +199,8 @@ export function applyCyclesLightmapsToParlor(
       obj.castShadow = false;
       obj.receiveShadow = false;
       obj.material = new THREE.MeshPhysicalMaterial({
-        color: new THREE.Color(0x0c5e30),
-        emissive: new THREE.Color(0x147a3c),
+        color: new THREE.Color(REMIX.look.lampGlass),
+        emissive: new THREE.Color(REMIX.look.lampGlassGlow),
         emissiveIntensity: 0.92,
         roughness: 0.10,
         metalness: 0.04,

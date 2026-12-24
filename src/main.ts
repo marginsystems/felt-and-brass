@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 
+import { REMIX } from './remix.config.ts';
 import { BilliardsSim, type BallState, type SimEvent } from './sim/billiards-sim.ts';
 import { BALL_RADIUS, FELT_Y, POCKETS, SHARD_RADIUS, TABLE_HALF_D, TABLE_HALF_W } from './sim/constants.ts';
 import { getDailyParlorSeed } from './sim/prng.ts';
@@ -226,6 +227,7 @@ class FeltAndBrassApp {
 
     // Initialize initial rack immediately for live beauty title view!
     this.sim = new BilliardsSim(Math.floor(Math.random() * 0x7fffffff) || 0x1898f317, false);
+    document.getElementById('btn-draft-skip')!.textContent = `DECLINE RELIC (+${REMIX.scoring.declineRelicBonus} SCORE BONUS)`;
     this.setupDailyBadge();
     this.showBestRun();
     this.audio.setMuted(readStored(MUTE_KEY) === '1');
@@ -343,7 +345,7 @@ class FeltAndBrassApp {
 
   private setupLiveTableLighting(manifest: ParlorManifest): void {
     // Primary shadow-casting overhead billiard key light (crisp ball & cue contact shadows without washing out emerald baize!)
-    const keyLight = new THREE.DirectionalLight(0xffe0b2, 0.84);
+    const keyLight = new THREE.DirectionalLight(REMIX.look.tableLight, REMIX.look.tableLightPower);
     keyLight.position.set(0.0, 2.65, -0.18);
     keyLight.target.position.set(0.0, FELT_Y, 0.0);
     keyLight.castShadow = true;
@@ -498,13 +500,13 @@ class FeltAndBrassApp {
     const btnEndless = document.getElementById('btn-endless')!;
 
     if (isVictory) {
-      eyebrow.textContent = 'ALL EIGHT PARLORS CONQUERED';
-      title.textContent = 'MASTER OF THE BAIZE';
-      subtitle.textContent = 'You cleared the Grand Parlor Finale! Continue into Endless Parlor for higher high-scores or begin anew.';
+      eyebrow.textContent = REMIX.words.winEyebrow;
+      title.textContent = REMIX.words.winTitle;
+      subtitle.textContent = REMIX.words.winText;
       btnEndless.classList.remove('hidden');
     } else {
       eyebrow.textContent = `STOPPED AT ANTE ${this.sim.anteSpec.roman} · ${this.sim.anteSpec.title}`;
-      title.textContent = 'HOUSE COLLECTS';
+      title.textContent = REMIX.words.loseTitle;
       subtitle.textContent = `Rack tally ${this.sim.rackScore.toLocaleString()} fell short of the ${this.sim.anteSpec.targetScore.toLocaleString()} target.`;
       btnEndless.classList.add('hidden');
     }
@@ -676,7 +678,7 @@ class FeltAndBrassApp {
           this.audio.playBumperPing();
           this.vfx.spawnShockwave(ev.x, ev.z, 0xffcc52, 0.28);
           this.camRig.addShake(0.012);
-          this.spawnCallout(`BRASS BUMPER +${ev.chips} · +${ev.multAdd}×`, ev.x, ev.z, 'gold');
+          this.spawnCallout(`${REMIX.words.bumperName} +${ev.chips} · +${ev.multAdd}×`, ev.x, ev.z, 'gold');
           this.reportOwaScore();
           break;
 
@@ -689,18 +691,18 @@ class FeltAndBrassApp {
           this.vfx.spawnPocketBurst(ev.x, ev.z, ev.isGoldenPocket);
           if (ev.cursedObsidian) {
             this.audio.playScratch(false);
-            this.spawnCallout('CURSED OBSIDIAN -150', ev.x, ev.z, 'crimson');
+            this.spawnCallout(`${REMIX.balls.obsidian.curseLabel} ${ev.chipsDelta}`, ev.x, ev.z, 'crimson');
           } else {
             this.audio.playPocketPot(ev.chainCount, ev.isGoldenPocket, ev.railBounces);
             const parts: string[] = [];
-            if (ev.purifiedObsidian) parts.push('PURIFIED OBSIDIAN!');
-            else if (ev.kind === 'gold') parts.push('GOLD BULLION');
-            else if (ev.kind === 'glass') parts.push('CRYSTAL POT');
-            else if (ev.kind === 'iron8') parts.push('IRON 8-BALL');
+            if (ev.purifiedObsidian) parts.push(REMIX.balls.obsidian.label);
+            else if (ev.kind === 'gold') parts.push(REMIX.balls.gold.label);
+            else if (ev.kind === 'glass') parts.push(REMIX.balls.glass.label);
+            else if (ev.kind === 'iron8') parts.push(REMIX.balls.iron.label);
             else if (ev.kind === 'shard') parts.push('SHARD');
 
             if (ev.railBounces > 0) parts.push(`${ev.railBounces}× BANK!`);
-            if (ev.isGoldenPocket) parts.push('GOLDEN ×2!');
+            if (ev.isGoldenPocket) parts.push(`GOLDEN ×${REMIX.scoring.goldenPocketFactor}!`);
             if (ev.chainCount >= 2) parts.push(`${ev.chainCount}× CHAIN!`);
 
             const label =
@@ -720,15 +722,15 @@ class FeltAndBrassApp {
 
         case 'vampiric_refund':
           this.audio.playRelicProc();
-          this.spawnCallout('VAMPIRIC COMBO · +1 SHOT!', ev.x, ev.z, 'crimson');
+          this.spawnCallout(`VAMPIRIC COMBO · +${REMIX.relicPower.refundShots} SHOT!`, ev.x, ev.z, 'crimson');
           break;
 
         case 'scratch':
           this.audio.playScratch(ev.insured);
           if (ev.insured) {
-            this.spawnCallout('PARLOR INSURANCE · +100', ev.x, ev.z, 'emerald');
+            this.spawnCallout(`PARLOR INSURANCE · +${ev.chipsDelta}`, ev.x, ev.z, 'emerald');
           } else {
-            this.spawnCallout('SCRATCH -80', ev.x, ev.z, 'crimson');
+            this.spawnCallout(`SCRATCH -${REMIX.scoring.scratchPenalty}`, ev.x, ev.z, 'crimson');
           }
           break;
 
@@ -833,9 +835,9 @@ class FeltAndBrassApp {
     const mods: string[] = [];
     if (this.sim.goldenPocketId) {
       const p = POCKETS.find((pk) => pk.id === this.sim.goldenPocketId);
-      if (p) mods.push(`✦ GOLDEN POCKET (2×)`);
+      if (p) mods.push(`✦ GOLDEN POCKET (${REMIX.scoring.goldenPocketFactor}×)`);
     }
-    if (this.sim.bumper) mods.push('❂ BRASS BUMPER (+120 / +1×)');
+    if (this.sim.bumper) mods.push(`❂ ${REMIX.words.bumperName} (+${REMIX.bumper.chips} / +${REMIX.bumper.mult}×)`);
     if (this.sim.balls.some((b) => b.kind === 'obsidian' && !b.potted)) {
       mods.push('◆ BANK OBSIDIAN TO PURIFY');
     }
@@ -1271,7 +1273,7 @@ class FeltAndBrassApp {
       let simScale = 1.0;
       if (this.slowMoTimer > 0) {
         this.slowMoTimer = Math.max(0, this.slowMoTimer - rawDt);
-        simScale = 0.35;
+        simScale = REMIX.look.slowMotion;
       }
       const simDt = rawDt * simScale;
 

@@ -1,26 +1,9 @@
 import * as THREE from 'three';
+import { REMIX } from '../remix.config.ts';
 import type { BallKind } from '../sim/billiards-sim.ts';
 import { patchParlorBounceMaterial } from './parlor-bounce.ts';
 
-const SOLID_COLORS: Record<number, string> = {
-  1: '#e0a51d', // rich vintage mustard-gold
-  2: '#1b4796', // deep parlor royal cobalt
-  3: '#b82528', // crimson lacquer
-  4: '#5c2473', // royal plum
-  5: '#d45a1a', // burnt tangerine
-  6: '#14663c', // deep racing emerald
-  7: '#7a1f24', // oxblood burgundy
-  8: '#1b1d22', // forged iron 8
-  9: '#e0a51d',
-  10: '#1b4796',
-  11: '#b82528',
-  12: '#5c2473',
-  13: '#d45a1a',
-  14: '#14663c',
-  15: '#7a1f24',
-};
-
-const IVORY = '#f5edd6';
+const IVORY = REMIX.balls.ivory;
 
 function createCanvas(w = 512, h = 256): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const canvas = document.createElement('canvas');
@@ -78,7 +61,7 @@ function buildCueTexture(): THREE.CanvasTexture {
   ctx.fillRect(0, 0, 512, 256);
 
   // 6 Classic Pro-Cup Crimson Dots (4 around equator + 2 near poles so English spin visibly rotates!)
-  ctx.fillStyle = '#c4242b';
+  ctx.fillStyle = REMIX.balls.cueDots;
   for (const x of [64, 192, 320, 448]) {
     ctx.beginPath();
     ctx.arc(x, 128, 12, 0, Math.PI * 2);
@@ -95,7 +78,7 @@ function buildCueTexture(): THREE.CanvasTexture {
 
 function buildStandardBallTexture(num: number, isStripe: boolean): THREE.CanvasTexture {
   const [c, ctx] = createCanvas(512, 256);
-  const color = SOLID_COLORS[num] ?? '#b82528';
+  const color = REMIX.balls.colors[(num - 1) % 8];
 
   if (isStripe) {
     ctx.fillStyle = IVORY;

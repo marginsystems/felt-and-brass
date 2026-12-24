@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { REMIX } from '../remix.config.ts';
 import { BALL_RADIUS, FELT_Y } from '../sim/constants.ts';
 import type { AimPrediction } from '../sim/billiards-sim.ts';
 import { patchParlorBounceMaterial } from './parlor-bounce.ts';
@@ -31,7 +32,7 @@ export class CueAndAimRig {
     const cueLineGeo = new THREE.BufferGeometry();
     cueLineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(12), 3));
     const cueLineMat = new THREE.LineDashedMaterial({
-      color: 0xf7efd8,
+      color: REMIX.look.aimLine,
       dashSize: 0.032,
       gapSize: 0.022,
       transparent: true,
@@ -46,7 +47,7 @@ export class CueAndAimRig {
     const targetLineGeo = new THREE.BufferGeometry();
     targetLineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
     const targetLineMat = new THREE.LineBasicMaterial({
-      color: 0xf2c95d,
+      color: REMIX.look.targetLine,
       transparent: true,
       opacity: 0.90,
       depthWrite: false,
@@ -84,7 +85,7 @@ export class CueAndAimRig {
     dotGeo.rotateX(-Math.PI / 2);
     this.contactDot = new THREE.Mesh(
       dotGeo,
-      new THREE.MeshBasicMaterial({ color: 0xf2c95d, transparent: true, opacity: 0.92, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color: REMIX.look.targetLine, transparent: true, opacity: 0.92, depthWrite: false }),
     );
     this.group.add(this.contactDot);
   }
@@ -93,7 +94,7 @@ export class CueAndAimRig {
     // Cue extends along -X from tip at x=0 backward to butt at x=-1.48m!
     // Built with cylinders rotated around Z by +PI/2 so local +Y aligns with -X.
     const matMaple = new THREE.MeshPhysicalMaterial({
-      color: 0xd9b382,
+      color: REMIX.look.cueShaft,
       roughness: 0.24,
       metalness: 0.0,
       clearcoat: 0.65,
@@ -101,7 +102,7 @@ export class CueAndAimRig {
       envMapIntensity: 1.1,
     });
     const matEbony = new THREE.MeshPhysicalMaterial({
-      color: 0x1b1411,
+      color: REMIX.look.cueHandle,
       roughness: 0.18,
       metalness: 0.02,
       clearcoat: 0.85,
@@ -124,7 +125,7 @@ export class CueAndAimRig {
       roughness: 0.22,
     });
     const matChalkTip = new THREE.MeshStandardMaterial({
-      color: 0x2a699c, // Iconic Master tournament blue chalk tip!
+      color: REMIX.look.cueTip, // Iconic Master tournament blue chalk tip!
       roughness: 0.92,
     });
 

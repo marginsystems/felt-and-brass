@@ -57,8 +57,10 @@ class ParlorBokehPass extends Pass {
         uniform float uEnabled;
         varying vec2 vUv;
 
+        // The resolved targets have only level zero. The focus mask can send
+        // adjacent pixels down different paths, so avoid implicit derivatives.
         float getLinearDepth(vec2 uv) {
-          float fragCoordZ = texture2D(tDepth, uv).x;
+          float fragCoordZ = textureLod(tDepth, uv, 0.0).x;
           float viewZ = perspectiveDepthToViewZ(fragCoordZ, uCameraNear, uCameraFar);
           return -viewZ;
         }
@@ -73,7 +75,7 @@ class ParlorBokehPass extends Pass {
         }
 
         void main() {
-          vec4 centerCol = texture2D(tDiffuse, vUv);
+          vec4 centerCol = textureLod(tDiffuse, vUv, 0.0);
           if (uEnabled < 0.5) {
             gl_FragColor = centerCol;
             return;
@@ -103,7 +105,7 @@ class ParlorBokehPass extends Pass {
             float sCoC = getCoC(sDepth);
             float w = (sDepth < centerDepth - 0.15) ? smoothstep(0.2, 1.8, sCoC) : 1.0;
             w = max(w, 0.08);
-            vec3 sCol = texture2D(tDiffuse, suv).rgb;
+            vec3 sCol = textureLod(tDiffuse, suv, 0.0).rgb;
             acc += sCol * w;
             totalW += w;
           }
@@ -347,6 +349,12 @@ export function createPostPipeline(
   const bloomPass = hdr ? new UnrealBloomPass(new THREE.Vector2(w, h), 0.10, 0.30, 1.95) : null;
   // Three r186 SMAA also allocates two half-float intermediate targets.
   const edgePass = samples ? null : hdr ? new SMAAPass() : new FXAAPass();
+  if (edgePass instanceof FXAAPass) {
+    // r186 also uses implicit gradients in its variable-length edge search.
+    edgePass.material.fragmentShader = edgePass.material.fragmentShader.replace(
+      'texture( tex2D, uv )', 'textureLod( tex2D, uv, 0.0 )',
+    );
+  }
   const filterName = hdr ? 'SMAA' : 'FXAA';
   const filmPass = new OpticalFilmPass();
 

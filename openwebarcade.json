@@ -10,7 +10,7 @@
   "engine": "three-js",
   "genre": "arcade",
   "license": "mit",
-  "controls": "Tap a ball or drag sideways to aim. Use the fine aim arrows to nudge. Pull down and release to shoot, or slide back up to cancel. Move the blue dot on the cue ball to add spin. VIEW switches to overhead. On a keyboard, aim with A/D, hold Shift for precision, charge with Space, use W/S for follow and draw, Q/E for side spin and C to center. V changes view, Esc pauses or cancels, R restarts and M mutes.",
+  "controls": "Tap a ball or drag sideways to aim. Use the arrows for fine aim. Pull down and release to shoot, or slide back up to cancel. Move the blue dot to add spin. VIEW switches to overhead. On keyboard, aim with A/D, hold Shift for precision and charge with Space. W/S add follow or draw, Q/E add side spin and C centers. V changes view, Esc pauses or cancels, R restarts and M mutes.",
   "cover": "cover.jpg",
   "rights_confirmed": true,
   "policy_confirmed": true

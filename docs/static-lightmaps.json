@@ -1,0 +1,51 @@
+{
+  "engine": "Cycles",
+  "blender": "4.4.3",
+  "maxBounces": 8,
+  "diffuseBounces": 4,
+  "samples": {
+    "INDIRECT": 144,
+    "DIRECT": 96
+  },
+  "adaptiveThreshold": 0.012000000104308128,
+  "adaptiveMinSamples": 24,
+  "uvSet": 1,
+  "padding": 12,
+  "denoiser": "Open Image Denoise RTLightmap",
+  "format": "sRGB lossless WebP",
+  "scale": 3.8,
+  "atlases": {
+    "arch": {
+      "size": 2048,
+      "meshes": 74,
+      "directPendantFraction": 0.9,
+      "indirectPendantFraction": 1,
+      "aboveEncodingRange": 0.007056
+    },
+    "table": {
+      "size": 2048,
+      "meshes": 94,
+      "directPendantFraction": 0.56,
+      "indirectPendantFraction": 1,
+      "aboveEncodingRange": 0.006881
+    },
+    "props": {
+      "size": 1536,
+      "meshes": 20,
+      "directPendantFraction": 0.9,
+      "indirectPendantFraction": 1,
+      "aboveEncodingRange": 0.00555
+    }
+  },
+  "sha256": {
+    "blender/bake_static.py": "c8a5b66d4828d8adb319c841c01aaa28f36e6110a6fb69fba197ea3a569be324",
+    "blender/bake_lightfield.py": "4d254b73f05b4c2e3ef1ac04b806b6753a06787263d6d4c1bfd49c98122a5365",
+    "blender/build_and_bake.py": "6a7e01139507b3398cce8a28a522e675b34a195992c5e54b8865dd33d81938a1",
+    "public/models/parlor.glb": "a45384bf828555a7fc9c06575be1c2268587c3ec03fe4f392a37a22138e73d9b",
+    "public/skies/parlor/cobblestone_street_night_4k.hdr": "74b6d68b472e4ce0f6c0bad0c8384ffea1fe003f2cd2db859a71354915cde32c",
+    "public/parlor_manifest.json": "ebaded198872b261be68a06ccbf7b8ceb9ab128e627e7683ebd6ec73a9c271c1",
+    "public/textures/lm_arch.webp": "1de47a5ff7a908d23ce63d586b815c6aa72448bdb88987523a07f571ab08dbd0",
+    "public/textures/lm_table.webp": "af3650bc248d175ee24232bcc8e091239a9831dd097ea9704fbc7574d99621d4",
+    "public/textures/lm_props.webp": "9069a0bae9244b30ff8384fccad838859cce493055ff52950cf9706a54c472d8"
+  }
+}

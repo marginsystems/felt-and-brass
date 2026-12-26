@@ -3,6 +3,26 @@ import { REMIX } from '../remix.config.ts';
 import type { ParlorManifest } from './types.ts';
 import { patchParlorStaticSpecularBounce } from './parlor-bounce.ts';
 import { createRainyMidnightWindowMaterial } from './window-shader.ts';
+import { applyFinish, restoreSurfaceUVs, type Finishes } from './surfaces.ts';
+import { FELT_Y, TABLE_HALF_D, TABLE_HALF_W } from '../sim/constants.ts';
+
+// The room HDR was captured above the center of the green cloth. Avoid painting
+// its reflection on the outside of a rail where a reflected ray misses the bed.
+const tableOcclusion = /* glsl */ `
+  #if defined(USE_ENVMAP) && defined(RE_IndirectSpecular)
+    vec3 point = cameraPosition - vViewPosition * mat3(viewMatrix);
+    vec3 ray = reflect(-geometryViewDir, geometryNormal) * mat3(viewMatrix);
+    float h = point.y - ${FELT_Y};
+    vec2 bedHit = point.xz + ray.xz * (max(0., h) / max(0.001, -ray.y));
+    vec2 beyond = abs(bedHit) - vec2(${TABLE_HALF_W}, ${TABLE_HALF_D});
+    float miss = smoothstep(-0.015, 0.045, max(max(beyond.x, beyond.y), -h));
+    float visibility = 1.0 - 0.96 * miss * smoothstep(0., 0.19, -ray.y);
+    radiance *= visibility;
+    #ifdef USE_CLEARCOAT
+      clearcoatRadiance *= visibility;
+    #endif
+  #endif
+`;
 
 /**
  * Applies Cycles HDR multi-bounce GI lightmaps onto Three.js MeshStandardMaterials
@@ -20,58 +40,56 @@ export function patchCyclesLightmapMaterial(
   const isMahogany = mat.name.includes('Mahogany') || mat.name.includes('Wainscoting');
   const isLeather = mat.name.includes('PocketLeather') || meshName.includes('PocketWell') || meshName.includes('PocketBase');
   const isWall = mat.name.includes('ParlorWall') || meshName.includes('Arch_Wall') || meshName.includes('Arch_North');
+  const insidePocket = meshName.includes('PocketWell') || meshName.includes('PocketBase');
+  const cabinetFloor = meshName === 'Hero_ApronSkirt';
   const isVase = meshName.includes('ConsoleVase');
 
-  // Strip glTF KHR_materials_sheen / KHR_materials_clearcoat defaults where they cause grazing washout or green/blue mirror tint!
+  // The mahogany lacquer should have a broad highlight, even at grazing angles.
   if (mat instanceof THREE.MeshPhysicalMaterial) {
-    if (isFelt) {
-      mat.sheen = 0.0;
-      mat.clearcoat = 0.0;
+    if (isFelt || isLeather || isWall) {
+      mat.sheen = 0;
+      mat.clearcoat = 0;
     } else if (isMahogany) {
-      mat.clearcoat = 0.0;
-      mat.sheen = 0.0;
-    } else if (isLeather || isWall) {
-      mat.clearcoat = 0.0;
-      mat.sheen = 0.0;
+      mat.clearcoat = 0.20;
+      mat.clearcoatRoughness = 0.28;
+      mat.sheen = 0;
     }
   }
 
-  // Deep velvety tournament emerald wool baize: zero milky sheen -> sumptuous deep emerald from EVERY angle!
+  const normalSign = Math.sign(mat.normalScale.y);
   if (isFelt) {
     mat.color.setRGB(...REMIX.look.clothTint);
-    mat.roughnessMap = null;
-    mat.roughness = 0.96;
+    mat.roughness = 1;
     mat.metalness = 0.0;
     mat.envMapIntensity = 0.04;
     mat.lightMapIntensity = lightmapScale * Math.PI * 0.72;
-    if (mat.normalScale) mat.normalScale.set(0.32, 0.32);
-  } else if (isLeather || meshName === 'Hero_ApronSkirt') {
-    // Deep matte stitched espresso leather pocket wells & under-skirt -> zero specular hotspot inside pocket holes!
+    mat.normalScale.set(0.52, normalSign * 0.52);
+  } else if (isLeather) {
     mat.color.setRGB(0.03, 0.018, 0.012);
-    mat.roughnessMap = null;
-    mat.roughness = 0.96;
+    mat.roughness = 1;
     mat.metalness = 0.0;
-    mat.envMapIntensity = 0.02;
+    mat.envMapIntensity = 0.08;
     mat.lightMapIntensity = lightmapScale * Math.PI * 0.28;
   } else if (isBrass) {
-    mat.color.setRGB(0.88, 0.67, 0.28);
-    mat.metalness = 0.90;
-    mat.roughness = 0.34;
-    mat.envMapIntensity = 0.72;
+    // Keep mother-of-pearl diamonds distinct from the darker pocket castings.
+    const sight = mat.name.includes('Sight');
+    mat.metalness = sight ? 0.32 : 0.92;
+    mat.roughness = sight ? 0.29 : mat.name.includes('Aged') ? 0.55 : 0.41;
+    mat.envMapIntensity = 0.75;
     mat.lightMapIntensity = lightmapScale * Math.PI * 0.82;
   } else if (isMahogany) {
-    // Rich dark antique hand-rubbed cherry-mahogany satin wood (clear roughnessMap so it never turns into a green/blue mirror!)
     mat.color.setRGB(...REMIX.look.woodTint);
-    mat.roughnessMap = null;
+    // Blender's 1K map is already stained. Avoid applying a second dark stain on the rails.
+    if (mat.name === 'Hero_Mahogany') mat.color.multiply(new THREE.Color(2.1, 3.2, 4.4));
     mat.metalnessMap = null;
-    mat.roughness = 0.52;
+    mat.roughness = 1.0;
     mat.metalness = 0.0;
-    mat.envMapIntensity = 0.16;
+    mat.envMapIntensity = 0.31;
     mat.lightMapIntensity = lightmapScale * Math.PI * 1.18;
   } else if (isWall) {
     mat.roughness = 0.96;
     mat.envMapIntensity = 0.10;
-    if (mat.normalScale) mat.normalScale.set(0.24, 0.24);
+    mat.normalScale.set(0.24, normalSign * 0.24);
     mat.lightMapIntensity = lightmapScale * Math.PI * 0.82;
   } else if (isVase) {
     mat.color.setRGB(0.72, 0.68, 0.60);
@@ -83,20 +101,41 @@ export function patchCyclesLightmapMaterial(
     mat.lightMapIntensity = lightmapScale * Math.PI * 0.94;
   }
 
+  // The linear Cycles masters and local probe receivers share one exposure.
+  // Reserve about one stop for the live key and table highlights.
+  mat.lightMapIntensity *= 0.5;
   mat.lightMap = lightMap;
 
   for (const tex of [mat.map, mat.normalMap, mat.roughnessMap, mat.metalnessMap, mat.aoMap]) {
     if (tex) {
-      tex.anisotropy = 16;
+      tex.anisotropy = lightMap.anisotropy;
     }
   }
 
   const prevCompile = mat.onBeforeCompile;
   mat.customProgramCacheKey = () =>
-    `felt_cycles_lm_v3_${mat.name}_${isFelt ? 'f' : isLeather ? 'l' : isBrass ? 'b' : isMahogany ? 'm' : isWall ? 'w' : 's'}`;
+    `felt_cycles_lm_v3_${mat.name}_${isFelt ? 'f' : cabinetFloor ? 'floor' : insidePocket ? 'well' : isLeather ? 'l' : isBrass ? 'b' : isMahogany ? 'm' : isWall ? 'w' : 's'}`;
   mat.onBeforeCompile = (shader, renderer) => {
     if (prevCompile) prevCompile(shader, renderer);
 
+    if (insidePocket) {
+      // The live lamp cannot reach the bottom of the narrow leather return.
+      // Keep the lip visible and extinguish the specular disk down the tube.
+      shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
+        float lip = (cameraPosition - vViewPosition * mat3(viewMatrix)).y;
+        outgoingLight *= mix(0.015, 1.0, smoothstep(${FELT_Y - 0.14}, ${FELT_Y}, lip));
+        #include <opaque_fragment>
+      `);
+    }
+    if (cabinetFloor) {
+      // The cabinet pan crosses the leather tubes 18 cm below the cloth.
+      // Its inside face is occluded from the lamp and the room environment.
+      shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
+        float up = (geometryNormal * mat3(viewMatrix)).y;
+        outgoingLight *= 1.0 - 0.998 * smoothstep(0.25, 0.75, up);
+        #include <opaque_fragment>
+      `);
+    }
     const needle = '#include <lights_fragment_maps>';
     if (shader.fragmentShader.includes(needle)) {
       shader.fragmentShader = shader.fragmentShader.replace(
@@ -116,6 +155,7 @@ export function patchCyclesLightmapMaterial(
           float specOcc = computeSpecularOcclusion( dotNV_lm, localVis, material.roughness );
           float metalLift = mix( specOcc, mix( specOcc, 1.0, 0.55 ), material.metalness );
           radiance *= clamp( metalLift * ( 0.76 + 0.45 * clamp( lmLum, 0.0, 1.4 ) ), 0.06, 1.45 );
+          ${mat.name.startsWith('Hero_') && (isMahogany || isBrass) ? tableOcclusion : ''}
         #endif
         `,
       );
@@ -157,40 +197,71 @@ export async function loadCyclesLightMaps(
   return out;
 }
 
+// The lathe caps on both faces of the brass rim conceal the bulb. Shade the cap
+// itself as a diffuser, matching the camera-ray pass in the reflection bake.
+function patchDiffuser(mat: THREE.MeshStandardMaterial, lamp: ParlorManifest['lamps'][number]) {
+  const previous = mat.onBeforeCompile.bind(mat);
+  const key = mat.customProgramCacheKey();
+  mat.customProgramCacheKey = () => key + '|diffuser';
+  mat.onBeforeCompile = (shader, renderer) => {
+    previous(shader, renderer);
+    shader.uniforms.diffuserCenter = { value: new THREE.Vector2(lamp.position[0], lamp.position[2]) };
+    shader.fragmentShader = 'uniform vec2 diffuserCenter;\n' + shader.fragmentShader.replace(
+      '#include <opaque_fragment>',
+      `
+        vec3 capWorld = cameraPosition - (vec4(vViewPosition, 0.) * viewMatrix).xyz;
+        float r = length(capWorld.xz - diffuserCenter);
+        vec3 milkGlass = mix(vec3(3.40, 2.50, 1.35), vec3(2.05, 1.58, 0.92), smoothstep(0., 0.19, r));
+        float aa = max(0.0005, fwidth(r) * 0.5);
+        outgoingLight = mix(milkGlass, outgoingLight, smoothstep(0.192 - aa, 0.192 + aa, r));
+        #include <opaque_fragment>
+      `,
+    );
+  };
+}
+
 export function applyCyclesLightmapsToParlor(
   root: THREE.Object3D,
   manifest: ParlorManifest,
   lightmaps: Record<string, THREE.Texture>,
-): { lampMeshes: THREE.Object3D[]; windowMaterial: THREE.ShaderMaterial | null } {
+): { lampMeshes: THREE.Object3D[]; windowMaterial: THREE.ShaderMaterial | null; finishes: Finishes } {
   const clonedCache = new Map<string, THREE.Material>();
   const lampMeshes: THREE.Object3D[] = [];
+  const finishes: Finishes = { anisotropy: lightmaps.table?.anisotropy ?? 1 };
   let windowMaterial: THREE.ShaderMaterial | null = null;
 
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
     const name = obj.name;
+    if (name.startsWith('Hero_')) restoreSurfaceUVs(obj.geometry);
+    if (obj.material instanceof THREE.MeshStandardMaterial) {
+      const { name: surface, map, normalMap, roughnessMap } = obj.material;
+      const finish = { map, normalMap, roughnessMap };
+      if (surface === 'Hero_Mahogany') finishes.wood = finish;
+      if (surface === 'Hero_BrushedBrass') finishes.brass = finish;
+      if (surface === 'Hero_PocketLeather') finishes.hide = finish;
+      if (surface === 'Hero_EmeraldLampGlass') finishes.polish = finish;
+      for (const texture of [map, normalMap, roughnessMap]) {
+        if (texture) texture.anisotropy = finishes.anisotropy;
+      }
+    }
 
     if (name.startsWith('Hero_BilliardLamp') || name.startsWith('Hero_LampBulb')) {
       lampMeshes.push(obj);
     }
 
-    // Glowing tungsten bulbs inside the 3 emerald pendant shades -> selective HDR bloom!
-    if (name.startsWith('Hero_LampBulb')) {
+    // Keep the luminous filaments and milk glass emissive with the GLB's polished finish.
+    if (name.startsWith('Hero_LampBulb') || name.includes('ShadeIn')) {
       obj.castShadow = false;
       obj.receiveShadow = false;
-      obj.material = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(3.4, 2.5, 1.35),
-      });
-      return;
-    }
-
-    // Warm milk-glass inner reflector cones of the 3 billiard shades
-    if (name.includes('ShadeIn')) {
-      obj.castShadow = false;
-      obj.receiveShadow = false;
-      obj.material = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(2.05, 1.58, 0.92),
-      });
+      if (obj.material instanceof THREE.MeshStandardMaterial) {
+        const mat = obj.material;
+        if (name.includes('ShadeIn')) mat.emissive.setRGB(2.05, 1.58, 0.92);
+        else mat.emissive.setRGB(3.4, 2.5, 1.35);
+        mat.emissiveIntensity = 1;
+        mat.color.setScalar(0.08);
+        mat.envMapIntensity = 0.15;
+      }
       return;
     }
 
@@ -198,16 +269,18 @@ export function applyCyclesLightmapsToParlor(
     if (name.includes('ShadeOut')) {
       obj.castShadow = false;
       obj.receiveShadow = false;
-      obj.material = new THREE.MeshPhysicalMaterial({
+      const glass = new THREE.MeshPhysicalMaterial({
         color: new THREE.Color(REMIX.look.lampGlass),
         emissive: new THREE.Color(REMIX.look.lampGlassGlow),
         emissiveIntensity: 0.92,
-        roughness: 0.10,
+        roughness: 0.15,
         metalness: 0.04,
         clearcoat: 1.0,
         clearcoatRoughness: 0.05,
         envMapIntensity: 1.4,
       });
+      applyFinish(glass, finishes.polish, 0.27);
+      obj.material = glass;
       return;
     }
 
@@ -268,10 +341,10 @@ export function applyCyclesLightmapsToParlor(
 
     const applyMat = (srcMat: THREE.Material): THREE.Material => {
       if (!(srcMat instanceof THREE.MeshStandardMaterial)) return srcMat;
-      const bucket =
+      const bucket = name === 'Hero_ApronSkirt' ? 'floor' :
         name.includes('TableFelt') || name.includes('Cushion')
           ? 'felt'
-          : name.includes('PocketWell') || name.includes('PocketBase') || name === 'Hero_ApronSkirt'
+          : name.includes('PocketWell') || name.includes('PocketBase')
             ? 'leather'
             : name.includes('ConsoleVase')
               ? 'vase'
@@ -285,7 +358,8 @@ export function applyCyclesLightmapsToParlor(
         name.includes('Arch_Ceiling') ||
         name.includes('Arch_Drape') ||
         name.includes('Arch_ParlorRug');
-      const cacheKey = `${srcMat.uuid}::${atlasName}::${bucket}::${isMatteStatic ? 'm' : 'g'}`;
+      const rim = /^Hero_BilliardLamp_Rim_(\d+)$/.exec(name);
+      const cacheKey = `${srcMat.uuid}::${atlasName}::${bucket}::${isMatteStatic ? 'm' : 'g'}::${rim?.[1] ?? ''}`;
       const existing = clonedCache.get(cacheKey);
       if (existing) return existing;
 
@@ -296,6 +370,7 @@ export function applyCyclesLightmapsToParlor(
       if (!isMatteStatic) {
         patchParlorStaticSpecularBounce(mat);
       }
+      if (rim && manifest.lamps[+rim[1]]) patchDiffuser(mat, manifest.lamps[+rim[1]]);
       clonedCache.set(cacheKey, mat);
       return mat;
     };
@@ -307,5 +382,5 @@ export function applyCyclesLightmapsToParlor(
     }
   });
 
-  return { lampMeshes, windowMaterial };
+  return { lampMeshes, windowMaterial, finishes };
 }

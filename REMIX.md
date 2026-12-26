@@ -22,7 +22,8 @@ They are all in `src/remix.config.ts`, with the unit and a sensible range next t
 | Value | What a player notices | Range |
 | --- | --- | --- |
 | `shot.maxSpeed`, `shot.minSpeed` | How hard a full and a soft stroke are, in metres a second | 3 to 9, 0.2 to 1.5 |
-| `shot.topSpin`, `shot.sideSpin` | How strongly spin bends a shot | 0 to 4, 0 to 60 |
+| `shot.pivotLength` | Natural pivot length in meters. A longer pivot reduces deflection when using side spin. | 0.32 to 0.65 |
+| `shot.topSpin`, `shot.sideSpin` | Spin leverage per radius of vertical tip offset, then maximum side spin in radians per second at full power | 0 to 4, 0 to 230 |
 | `table.rollFriction`, `table.ballBounce`, `table.railBounce` | Ice or tall grass; how lively balls and cushions are | 0.004 to 0.05, 0.5 to 1, 0.4 to 1 |
 | `balls.colors`, `balls.ivory`, `balls.cueDots` | The paint of the balls; keep eight colors | hex |
 | `balls.iron`, `balls.gold`, `balls.glass`, `balls.magnet` | Weight (`mass`), points (`chips`) and words of each special ball | 0.3 to 4, 0 to 1000 |

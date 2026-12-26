@@ -2,10 +2,11 @@ import * as THREE from 'three';
 import { REMIX } from '../remix.config.ts';
 import type { BallKind } from '../sim/billiards-sim.ts';
 import { patchParlorBounceMaterial } from './parlor-bounce.ts';
+import { applyFinish, type Finishes } from './surfaces.ts';
 
 const IVORY = REMIX.balls.ivory;
 
-function createCanvas(w = 512, h = 256): [HTMLCanvasElement, CanvasRenderingContext2D] {
+function createCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
@@ -13,10 +14,18 @@ function createCanvas(w = 512, h = 256): [HTMLCanvasElement, CanvasRenderingCont
   return [canvas, ctx];
 }
 
+/** Draw vector marks in 2:1 longitude/latitude coordinates at a full 1K per axis. */
+function sphereCanvas(): [HTMLCanvasElement, CanvasRenderingContext2D] {
+  const [c, ctx] = createCanvas(1024, 1024);
+  ctx.scale(2, 4);
+  return [c, ctx];
+}
+
 function finalizeTexture(canvas: HTMLCanvasElement, isSrgb = true): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = isSrgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  tex.anisotropy = 16;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.needsUpdate = true;
@@ -43,21 +52,44 @@ function drawNumberBadge(
   ctx.stroke();
 
   ctx.fillStyle = textColor;
-  ctx.font = `700 ${Math.round(r * 1.28)}px Georgia, "Times New Roman", serif`;
+  // The installed serif font may have no symbol coverage. Trace these
+  // emblems so their shape stays identical on desktop and mobile.
+  if (numText === '★') {
+    ctx.beginPath();
+    for (let i = 0; i < 10; ++i) {
+      const angle = Math.PI * (i / 5 - 0.5);
+      const radius = r * (i % 2 ? 0.31 : 0.73);
+      ctx.lineTo(cx + radius * Math.cos(angle), cy + radius * Math.sin(angle));
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+  if (numText === '⊕') {
+    ctx.strokeStyle = textColor;
+    ctx.lineWidth = r * 0.12;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.57, 0, Math.PI * 2);
+    ctx.moveTo(cx - r * 0.57, cy);
+    ctx.lineTo(cx + r * 0.57, cy);
+    ctx.moveTo(cx, cy - r * 0.57);
+    ctx.lineTo(cx, cy + r * 0.57);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+  ctx.font = `800 ${Math.round(r * 1.38)}px Georgia, "Times New Roman", serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(numText, cx, cy + 1.5);
+  ctx.fillText(numText, cx, cy + 1.5, r * 1.6);
+  if (numText === '6' || numText === '9') ctx.fillRect(cx - r * 0.28, cy + r * 0.57, r * 0.56, r * 0.05);
   ctx.restore();
 }
 
 function buildCueTexture(): THREE.CanvasTexture {
-  const [c, ctx] = createCanvas(512, 256);
-  // Warm subtle phenolic ivory sheen
-  const grad = ctx.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0, '#fbf5e6');
-  grad.addColorStop(0.5, '#f4ead2');
-  grad.addColorStop(1, '#eee1c3');
-  ctx.fillStyle = grad;
+  const [c, ctx] = sphereCanvas();
+  ctx.fillStyle = IVORY;
   ctx.fillRect(0, 0, 512, 256);
 
   // 6 Classic Pro-Cup Crimson Dots (4 around equator + 2 near poles so English spin visibly rotates!)
@@ -67,58 +99,66 @@ function buildCueTexture(): THREE.CanvasTexture {
     ctx.arc(x, 128, 12, 0, Math.PI * 2);
     ctx.fill();
   }
-  ctx.beginPath();
-  ctx.ellipse(256, 22, 42, 10, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.ellipse(256, 234, 42, 10, 0, 0, Math.PI * 2);
-  ctx.fill();
+  // All longitudes meet at the poles. Full-width strips make the last two
+  // dots round and opposite each other as the sphere rolls.
+  ctx.fillRect(0, 0, 512, 12);
+  ctx.fillRect(0, 244, 512, 12);
   return finalizeTexture(c, true);
 }
 
-function buildStandardBallTexture(num: number, isStripe: boolean): THREE.CanvasTexture {
-  const [c, ctx] = createCanvas(512, 256);
-  const color = REMIX.balls.colors[(num - 1) % 8];
-
-  if (isStripe) {
-    ctx.fillStyle = IVORY;
-    ctx.fillRect(0, 0, 512, 256);
-    // Wide equatorial band with thin gold pinstripe borders
-    ctx.fillStyle = color;
-    ctx.fillRect(0, 62, 512, 132);
-    ctx.fillStyle = 'rgba(232, 196, 112, 0.55)';
-    ctx.fillRect(0, 60, 512, 3);
-    ctx.fillRect(0, 193, 512, 3);
-  } else {
-    ctx.fillStyle = color;
-    ctx.fillRect(0, 0, 512, 256);
-    // Subtle vintage radial darkening near poles for rich phenolic depth
-    const grad = ctx.createLinearGradient(0, 0, 0, 256);
-    grad.addColorStop(0, 'rgba(0,0,0,0.16)');
-    grad.addColorStop(0.5, 'rgba(255,255,255,0.04)');
-    grad.addColorStop(1, 'rgba(0,0,0,0.16)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 512, 256);
+/** One 1K paint atlas for every numbered ball. */
+function buildNumbers(): THREE.CanvasTexture {
+  const [c, ctx] = createCanvas(1024, 1024);
+  ctx.fillStyle = IVORY;
+  ctx.fillRect(0, 0, c.width, c.height);
+  for (let i = 0; i < 15; ++i) {
+    drawNumberBadge(ctx, (i % 4 + 0.5) * 256, (Math.floor(i / 4) + 0.5) * 256, 94, String(i + 1));
   }
+  return finalizeTexture(c);
+}
 
-  // Two opposing crisp vintage number medallions
-  drawNumberBadge(ctx, 128, 128, 34, String(num));
-  drawNumberBadge(ctx, 384, 128, 34, String(num));
-  return finalizeTexture(c, true);
+function paintNumber(mat: THREE.MeshPhysicalMaterial, num: number, stripe: boolean, numbers: THREE.Texture) {
+  mat.color.set(REMIX.balls.colors[(num - 1) % 8]);
+  // The paint atlas owns UV0. Stripes and numbers must not depend on which
+  // clearcoat finish is available in a particular room model.
+  mat.map = numbers;
+  mat.customProgramCacheKey = () => 'numbered-resin-v2';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.ivory = { value: new THREE.Color(IVORY) };
+    shader.uniforms.ballStyle = { value: new THREE.Vector3((num - 1) % 4, 3 - Math.floor((num - 1) / 4), +stripe) };
+    shader.fragmentShader = `
+      uniform vec3 ivory;
+      uniform vec3 ballStyle;
+    ` + shader.fragmentShader.replace('#include <map_fragment>', `
+      #ifdef USE_MAP
+        // Two labels with opposite meridians, facing out through the clear coat.
+        vec2 p = vec2(fract(vMapUv.x * 2.), vMapUv.y) - 0.5;
+        float edge = clamp(max(fwidth(vMapUv.x), 0.5 * fwidth(vMapUv.y)), 0.0005, 0.04);
+        float lat = abs(p.y);
+        vec3 paint = mix(diffuse, ivory, ballStyle.z * smoothstep(0.22 - edge, 0.22 + edge, lat));
+        float piping = 1. - smoothstep(0.0, edge + 0.006, abs(lat - 0.22));
+        paint = mix(paint, vec3(0.78, 0.53, 0.14), piping * ballStyle.z * 0.55);
+        vec2 tile = clamp(p * 3. + 0.5, 0.05, 0.95);
+        vec3 badge = texture2D(map, (ballStyle.xy + tile) * 0.25).rgb;
+        diffuseColor.rgb = mix(badge, paint, smoothstep(0.13-edge, 0.13+edge, length(p)));
+      #endif
+    `);
+  };
 }
 
 function buildIron8Texture(): THREE.CanvasTexture {
-  const [c, ctx] = createCanvas(512, 256);
+  const [c, ctx] = sphereCanvas();
   ctx.fillStyle = '#25282e';
   ctx.fillRect(0, 0, 512, 256);
 
   // Forged hammered cast-iron grain speckles
-  for (let i = 0; i < 2400; i++) {
-    const x = (i * 73) % 512;
-    const y = (i * 139) % 256;
+  // Coprime rotations avoid the diagonal rows of a fixed pixel stride.
+  for (let i = 0; i < 4200; i++) {
+    const x = (i * 166.6127) % 512;
+    const y = (i * 119.7971) % 256;
     const v = 26 + ((i * 29) % 34);
     ctx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
-    ctx.fillRect(x, y, 3, 2);
+    ctx.fillRect(x, y, 0.85, 0.85);
   }
 
   // Riveted brass equatorial band
@@ -137,18 +177,21 @@ function buildIron8Texture(): THREE.CanvasTexture {
 }
 
 function buildGoldBullionTexture(): THREE.CanvasTexture {
-  const [c, ctx] = createCanvas(512, 256);
-  const grad = ctx.createLinearGradient(0, 0, 512, 256);
-  grad.addColorStop(0, '#e5b842');
-  grad.addColorStop(0.5, '#ffe07d');
-  grad.addColorStop(1, '#c89124');
-  ctx.fillStyle = grad;
+  const [c, ctx] = sphereCanvas();
+  ctx.fillStyle = '#f9c95b';
   ctx.fillRect(0, 0, 512, 256);
 
-  // Subtle hammered gold filigree ring
-  ctx.strokeStyle = 'rgba(130, 82, 12, 0.45)';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(0, 82, 512, 92);
+  // Twin engraved borders. Let the light field supply all of the glints.
+  ctx.fillStyle = '#ad7019';
+  for (const y of [82, 174]) {
+    ctx.fillRect(0, y - 3, 512, 1.2);
+    ctx.fillRect(0, y + 2, 512, 1.2);
+    for (let x = 4; x < 512; x += 8) {
+      ctx.beginPath();
+      ctx.arc(x, y, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
 
   drawNumberBadge(ctx, 128, 128, 34, '★', '#7c4c0b', '#f7d265', '#4f2c04');
   drawNumberBadge(ctx, 384, 128, 34, '★', '#7c4c0b', '#f7d265', '#4f2c04');
@@ -156,7 +199,7 @@ function buildGoldBullionTexture(): THREE.CanvasTexture {
 }
 
 function buildMagnetTexture(): THREE.CanvasTexture {
-  const [c, ctx] = createCanvas(512, 256);
+  const [c, ctx] = sphereCanvas();
   // Deep anodized cobalt + warm brushed copper poles
   ctx.fillStyle = '#1b3564';
   ctx.fillRect(0, 0, 512, 256);
@@ -165,6 +208,11 @@ function buildMagnetTexture(): THREE.CanvasTexture {
   ctx.fillStyle = '#c46f3b';
   ctx.fillRect(0, 54, 512, 26);
   ctx.fillRect(0, 176, 512, 26);
+  ctx.fillStyle = '#8b4125';
+  for (let y = 0; y <= 24; y += 4) {
+    ctx.fillRect(0, y + 54, 512, 1);
+    ctx.fillRect(0, y + 177, 512, 1);
+  }
 
   // Luminous cyan equator seam
   ctx.fillStyle = '#7cd8ff';
@@ -176,8 +224,8 @@ function buildMagnetTexture(): THREE.CanvasTexture {
 }
 
 function buildObsidianTextures(): { map: THREE.CanvasTexture; emissiveMap: THREE.CanvasTexture } {
-  const [c, ctx] = createCanvas(512, 256);
-  const [ec, ectx] = createCanvas(512, 256);
+  const [c, ctx] = sphereCanvas();
+  const [ec, ectx] = sphereCanvas();
 
   ctx.fillStyle = '#141116';
   ctx.fillRect(0, 0, 512, 256);
@@ -212,10 +260,12 @@ function buildObsidianTextures(): { map: THREE.CanvasTexture; emissiveMap: THREE
 
 export class BallMaterialLibrary {
   private readonly cache = new Map<string, THREE.Material>();
-  private readonly obsidianPair: { map: THREE.CanvasTexture; emissiveMap: THREE.CanvasTexture };
+  private readonly numbers = buildNumbers();
+  private finishes: Finishes = { anisotropy: 1 };
 
-  constructor() {
-    this.obsidianPair = buildObsidianTextures();
+  setFinishes(finishes: Finishes): void {
+    this.finishes = finishes;
+    this.numbers.anisotropy = finishes.anisotropy;
   }
 
   getMaterial(kind: BallKind, num: number): THREE.Material {
@@ -224,28 +274,20 @@ export class BallMaterialLibrary {
     if (hit) return hit;
 
     let mat: THREE.MeshPhysicalMaterial;
-    if (kind === 'cue') {
+    if (kind === 'cue' || kind === 'solid' || kind === 'stripe') {
       mat = new THREE.MeshPhysicalMaterial({
-        map: buildCueTexture(),
-        roughness: 0.055,
+        map: kind === 'cue' ? buildCueTexture() : null,
+        roughness: 0.14,
         metalness: 0.0,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.02,
+        clearcoat: 0.86,
+        clearcoatRoughness: 0.091,
         envMapIntensity: 1.75,
       });
-    } else if (kind === 'solid' || kind === 'stripe') {
-      mat = new THREE.MeshPhysicalMaterial({
-        map: buildStandardBallTexture(num, kind === 'stripe'),
-        roughness: 0.055,
-        metalness: 0.0,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.02,
-        envMapIntensity: 1.75,
-      });
+      if (kind !== 'cue') paintNumber(mat, num, kind === 'stripe', this.numbers);
     } else if (kind === 'iron8') {
       mat = new THREE.MeshPhysicalMaterial({
         map: buildIron8Texture(),
-        roughness: 0.44,
+        roughness: 0.55,
         metalness: 0.84,
         clearcoat: 0.25,
         clearcoatRoughness: 0.28,
@@ -254,7 +296,7 @@ export class BallMaterialLibrary {
     } else if (kind === 'gold') {
       mat = new THREE.MeshPhysicalMaterial({
         map: buildGoldBullionTexture(),
-        roughness: 0.16,
+        roughness: 0.21,
         metalness: 0.94,
         clearcoat: 0.65,
         clearcoatRoughness: 0.06,
@@ -265,8 +307,8 @@ export class BallMaterialLibrary {
         color: new THREE.Color(0xc8f4ff),
         emissive: new THREE.Color(0x288cb8),
         emissiveIntensity: 0.35,
-        roughness: 0.03,
-        metalness: 0.05,
+        roughness: 0.098,
+        metalness: 0.0,
         transparent: true,
         opacity: 0.62,
         clearcoat: 1.0,
@@ -280,7 +322,7 @@ export class BallMaterialLibrary {
         map: buildMagnetTexture(),
         emissive: new THREE.Color(0x164488),
         emissiveIntensity: 0.28,
-        roughness: 0.18,
+        roughness: 0.24,
         metalness: 0.68,
         clearcoat: 0.85,
         clearcoatRoughness: 0.05,
@@ -288,12 +330,11 @@ export class BallMaterialLibrary {
       });
     } else if (kind === 'obsidian') {
       mat = new THREE.MeshPhysicalMaterial({
-        map: this.obsidianPair.map,
-        emissiveMap: this.obsidianPair.emissiveMap,
+        ...buildObsidianTextures(),
         emissive: new THREE.Color(0xff7218),
         emissiveIntensity: 1.85,
-        roughness: 0.14,
-        metalness: 0.18,
+        roughness: 0.20,
+        metalness: 0.0,
         clearcoat: 0.9,
         clearcoatRoughness: 0.06,
         envMapIntensity: 1.35,
@@ -323,6 +364,13 @@ export class BallMaterialLibrary {
       });
     }
 
+    mat.name = 'Ball_' + key;
+    const metal = kind === 'iron8' || kind === 'magnet' || kind === 'gold';
+    applyFinish(mat, metal ? this.finishes.brass : this.finishes.polish, kind === 'iron8' ? 0.65 : 0.23);
+    mat.clearcoatRoughnessMap = mat.roughnessMap;
+    for (const tex of [mat.map, mat.emissiveMap]) {
+      if (tex) tex.anisotropy = this.finishes.anisotropy;
+    }
     patchParlorBounceMaterial(mat);
     this.cache.set(key, mat);
     return mat;

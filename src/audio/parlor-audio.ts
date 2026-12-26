@@ -27,6 +27,7 @@ export class ParlorAudio {
   }
 
   unlock(): void {
+    if (this.muted) return;
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
@@ -51,6 +52,8 @@ export class ParlorAudio {
 
   toggleMute(): boolean {
     this.setMuted(!this.muted);
+    // An unmute click is a trusted gesture. Restoring a preference at boot isn't.
+    if (!this.muted) this.unlock();
     return this.muted;
   }
 

@@ -21,7 +21,9 @@ export const GRAVITY = 9.81;
 
 export const MU_SLIDE = REMIX.table.slideFriction;        // Cloth sliding friction (drives follow/draw spin conversion!)
 export const MU_ROLL = REMIX.table.rollFriction;       // Worsted tournament baize rolling resistance
-export const MU_SPIN_Y = 0.036;      // Vertical side-english spin decay on cloth
+export const SPIN_DECEL = 9.0;      // Angular drag about the vertical axis, rad/s²
+export const MU_CUSHION = 0.14;     // Rubber sliding friction, Mathavan et al. (2010)
+export const TIP_OFFSET = 0.44;     // Maximum tip offset in ball radii, matching the drawn cue
 export const RESTITUTION_BALL = REMIX.table.ballBounce;
 export const RESTITUTION_RAIL = REMIX.table.railBounce;
 export const RESTITUTION_BUMPER = REMIX.bumper.bounce;

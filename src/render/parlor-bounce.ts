@@ -1,5 +1,7 @@
 import * as THREE from 'three';
+import { patchLightfieldShader } from './lightfield.ts';
 import {
+  BOUNCE_FRAGMENT_BODY,
   BOUNCE_FRAGMENT_HEADER,
   BOUNCE_SHADER,
   BOUNCE_VERTEX_BODY,
@@ -40,7 +42,7 @@ export const PARLOR_BOUNCE_CONFIG = {
   staticClearcoatGain: 0.36,
   staticHorizontalOffset: 0.14,
   staticVerticalOffset: 0.08,
-  dynamicProgramKey: 'parlor-bounce',
+  dynamicProgramKey: 'parlor-bounce-field-v1',
   staticSpecularProgramKey: 'parlor-static-spec-bounce',
 } as const;
 
@@ -55,6 +57,8 @@ export const PARLOR_BOUNCE_UNIFORMS: BounceUniforms = createBounceUniforms({
 
 const OUTDOOR_SAMPLE_OFFSET_LINE = `  vec3 bounceSampleAt = vBounceWorld + bounceGeoN * mix( ${BOUNCE_SHADER.sampleOffset.toFixed(2)}, ${BOUNCE_SHADER.groundSampleOffset.toFixed(2)}, abs( bounceGeoN.y ) );`;
 const PARLOR_DYNAMIC_SAMPLE_OFFSET_LINE = `  vec3 bounceSampleAt = vBounceWorld + vec3( bounceGeoN.x * ${PARLOR_BOUNCE_CONFIG.dynamicHorizontalOffset.toFixed(3)}, max( 0.0, bounceGeoN.y ) * ${PARLOR_BOUNCE_CONFIG.dynamicVerticalUpOffset.toFixed(3)}, bounceGeoN.z * ${PARLOR_BOUNCE_CONFIG.dynamicHorizontalOffset.toFixed(3)} );`;
+
+const dynamicBody = BOUNCE_FRAGMENT_BODY.replace(OUTDOOR_SAMPLE_OFFSET_LINE, PARLOR_DYNAMIC_SAMPLE_OFFSET_LINE);
 
 const PARLOR_STATIC_SPECULAR_FRAGMENT_BODY: string = [
   `if ( uBounceStrength > ${BOUNCE_SHADER.minStrength.toFixed(3)} ) {`,
@@ -124,7 +128,7 @@ const patchedStaticSpecularMaterials = new WeakSet<THREE.MeshStandardMaterial>()
 /**
  * Patches un-lightmapped dynamic PBR materials (billiard balls, cue stick, brass bumper,
  * 3D relic tokens, crystal shatter shards) with full diffuse + specular + clearcoat
- * 2.5D parlor lightfield bounce at tabletop scale.
+ * table probes and 2.5D bounce outside the playing volume.
  */
 export function patchParlorBounceMaterial(material: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
   if (patchedDynamicMaterials.has(material)) return material;
@@ -138,6 +142,7 @@ export function patchParlorBounceMaterial(material: THREE.MeshStandardMaterial):
   material.onBeforeCompile = (shader, renderer) => {
     previous(shader, renderer);
     patchParlorDynamicShader(shader, PARLOR_BOUNCE_UNIFORMS);
+    patchLightfieldShader(shader, dynamicBody);
   };
   material.customProgramCacheKey = () => nextKey;
   material.needsUpdate = true;

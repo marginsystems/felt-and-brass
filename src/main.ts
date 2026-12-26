@@ -12,6 +12,10 @@ import { RELIC_BY_ID, type RelicId } from './sim/relics.ts';
 import { frameSeconds, turnToward } from './sim/steady.ts';
 
 import { ParlorAudio } from './audio/parlor-audio.ts';
+import { prepareStreet } from './render/window-shader.ts';
+import { loadRoomEnvironment } from './render/room-environment.ts';
+import { ShadowCache } from './render/shadow-cache.ts';
+import { BallReflections } from './render/ball-reflections.ts';
 import { BallMaterialLibrary } from './render/ball-textures.ts';
 import { ParlorCameraRig } from './render/camera-rig.ts';
 import { CueAndAimRig } from './render/cue-and-aim.ts';
@@ -26,13 +30,19 @@ import { createPostPipeline, type PostPipeline } from './render/post-pipeline.ts
 import type { ParlorManifest } from './render/types.ts';
 import { ParlorVfxSystem } from './render/vfx.ts';
 import { setLabel } from './ui/label.ts';
+import { ShotSchool } from './ui/school.ts';
+import { loadParlorLightfield, setLightfieldEnabled, disposeParlorLightfield } from './render/lightfield.ts';
+import { PracticeMarks } from './render/chalk.ts';
+import { canPlace, GhostMatch } from './sim/ghost.ts';
+import { exampleStroke, judgeDrill, practiceRack } from './sim/practice.ts';
 
 const MUTE_KEY = 'felt-and-brass.muted';
 const BEST_KEY = 'felt-and-brass.best-run';
 const SHOT_KEY = 'felt-and-brass.has-shot';
 const TOUCH = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
-/** Phones draw at most 1.5 pixels per point, which keeps their graphics memory down. Computers draw at up to 2. */
-const pixelRatio = () => Math.min(window.devicePixelRatio || 1, TOUCH ? 1.5 : 2);
+const pixelRatio = () => window.devicePixelRatio || 1;
+// A silent QA launch survives reloads without changing anyone's stored preference.
+const silentLaunch = new URLSearchParams(location.search).get('mute') === '1';
 
 /** The HUD is refreshed every frame; this touches the page only when a text really changes. */
 function setText(el: HTMLElement, text: string): void {
@@ -70,8 +80,11 @@ declare global {
       setupShowcaseAction: () => void;
       openRelicDraftDemo: () => void;
       openSummaryDemo: (victory?: boolean) => void;
-      setCleanCoverMode: (on: boolean) => void;
+      setCleanCoverMode: (on: boolean, portrait?: boolean) => void;
       getBounceStats: () => ParlorBounceStats | null;
+      inspectRender: PostPipeline['inspect'];
+      setLightfieldEnabled: typeof setLightfieldEnabled;
+      lightfieldReady: boolean;
       setBounceEnabled: (on: boolean) => void;
       setCamera: (
         pos: readonly [number, number, number],
@@ -86,6 +99,13 @@ declare global {
         totalScore: number;
         shotsRemaining: number;
         relics: RelicId[];
+        practice: number;
+        match: { player: number; ghost: number; placing: boolean; next: number; message: string } | null;
+        made: boolean | null;
+        aim: number;
+        cue: [number, number];
+        tip: [number, number];
+        power: number;
       };
     };
   }
@@ -106,15 +126,20 @@ class FeltAndBrassApp {
   private readonly post: PostPipeline;
 
   private readonly audio = new ParlorAudio();
+  private readonly reflections = new BallReflections();
   private readonly ballMatLib = new BallMaterialLibrary();
   private readonly contactShadowTex: THREE.CanvasTexture;
-  private readonly sphereGeo = new THREE.SphereGeometry(BALL_RADIUS, 32, 24);
+  private readonly sphereGeo = new THREE.SphereGeometry(BALL_RADIUS, 64, 48);
   private readonly shardGeo = new THREE.OctahedronGeometry(SHARD_RADIUS * 1.15, 0);
-  private readonly shadowPlaneGeo = new THREE.PlaneGeometry(BALL_RADIUS * 2.55, BALL_RADIUS * 2.55);
+  private readonly shadowPlaneGeo = new THREE.PlaneGeometry(BALL_RADIUS * 3.38, BALL_RADIUS * 3.38);
 
   private readonly ballsGroup = new THREE.Group();
   private readonly ballVisuals = new Map<number, BallVisual>();
   private readonly cueRig = new CueAndAimRig();
+  private readonly marks = new PracticeMarks();
+  private match: GhostMatch | null = null;
+  private readonly school = new ShotSchool(this.marks,
+    (index, keepAim) => this.playDrill(index, keepAim), () => this.returnToTitle(), () => this.resetControls());
   private readonly bounce: ParlorBounceController;
 
   private vfx!: ParlorVfxSystem;
@@ -135,14 +160,17 @@ class FeltAndBrassApp {
   private topSpin: number = 0.0;
   private sideSpin: number = 0.0;
   private spaceCharging: boolean = false;
+  private lessonPowerHold = 0;
   private pointerId: number | null = null;
   private pointerMode: 'none' | 'aim' | 'pull' = 'none';
   private pointerStartX: number = 0;
   private pointerStartY: number = 0;
   private pointerLastX: number = 0;
-  private pointerStartAngle: number = 0;
-  private powerBarDragging: boolean = false;
+  private powerAxis: 'x' | 'y' | null = null;
+  private powerPointer: number | null = null;
+  private spinPointer: number | null = null;
 
+  private nudging: { sign: number; held: number } | null = null;
   private keysHeld = new Set<string>();
   private slowMoTimer: number = 0;
   private lastReportedScore: number = -1;
@@ -178,6 +206,7 @@ class FeltAndBrassApp {
   private readonly elTableBanner = document.getElementById('hud-table-banner')!;
   private readonly elShotsPips = document.getElementById('hud-shots-pips')!;
   private readonly elShotsText = document.getElementById('hud-shots-text')!;
+  private readonly elPowerRail = document.querySelector<HTMLElement>('.power-rail')!;
   private readonly elPowerFill = document.getElementById('hud-power-fill')!;
   private readonly elPowerPct = document.getElementById('hud-power-pct')!;
   private readonly elStatusHint = document.getElementById('hud-status-hint')!;
@@ -186,9 +215,10 @@ class FeltAndBrassApp {
   private readonly elSpinDot = document.getElementById('spin-tip-dot')!;
   private readonly elSpinVert = document.getElementById('hud-spin-vert')!;
   private readonly elSpinSide = document.getElementById('hud-spin-side')!;
-  private readonly elBtnCam = document.getElementById('btn-cam-toggle')!;
+  private readonly elBtnCam = document.getElementById('btn-cam-toggle') as HTMLButtonElement;
   private readonly elBtnMute = document.getElementById('btn-mute')!;
 
+  private readonly elFine = document.getElementById('fine-label')!;
   private readonly elCoach = document.getElementById('coach')!;
   private readonly elCoachGoal = document.getElementById('coach-goal')!;
   private readonly elCoachHow = document.getElementById('coach-how')!;
@@ -204,7 +234,7 @@ class FeltAndBrassApp {
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
-      antialias: false, // SMAA + HalfFloat HDR pipeline handles crisp AA
+      antialias: false, // The multisampled offscreen scene resolves before the lens pass.
       powerPreference: 'high-performance',
     });
     this.renderer.setPixelRatio(pixelRatio());
@@ -220,18 +250,22 @@ class FeltAndBrassApp {
     this.post = createPostPipeline(this.renderer, this.scene, this.camera);
 
     this.scene.add(this.ballsGroup);
-    this.scene.add(this.cueRig.group);
+    this.scene.add(this.cueRig.group, this.marks);
 
     // Kick off async 2.5D GPU lightfield bake immediately on a background Web Worker
     this.bounce = createParlorBounceController(buildParlorBounceScene());
-    window.addEventListener('beforeunload', () => this.bounce.dispose());
+    window.addEventListener('pagehide', (e) => {
+      if (e.persisted) return;
+      this.bounce.dispose();
+      disposeParlorLightfield();
+    });
 
     // Initialize initial rack immediately for live beauty title view!
-    this.sim = new BilliardsSim(Math.floor(Math.random() * 0x7fffffff) || 0x1898f317, false);
+    this.sim = this.titleRack();
     document.getElementById('btn-draft-skip')!.textContent = `DECLINE RELIC (+${REMIX.scoring.declineRelicBonus} SCORE BONUS)`;
     this.setupDailyBadge();
     this.showBestRun();
-    this.audio.setMuted(readStored(MUTE_KEY) === '1');
+    this.audio.setMuted(silentLaunch || readStored(MUTE_KEY) === '1');
     this.showMuteState();
     this.bindUiEvents();
     this.bindInputEvents();
@@ -242,7 +276,8 @@ class FeltAndBrassApp {
 
   private setLoading(pct: number, text: string): void {
     this.elLoadBar.style.width = `${Math.max(4, Math.min(100, pct))}%`;
-    this.elLoadStatus.textContent = text;
+    if (this.elLoading.dataset.failed) return;
+    setText(this.elLoadStatus, text);
   }
 
   private setupDailyBadge(): void {
@@ -267,49 +302,59 @@ class FeltAndBrassApp {
 
   private async loadParlorAssets(): Promise<void> {
     try {
-      this.setLoading(12, 'Reading parlor architectural blueprint…');
+      this.setLoading(6, 'Opening the parlor…');
       const manifestRes = await fetch('./parlor_manifest.json');
       const manifest = (await manifestRes.json()) as ParlorManifest;
 
-      // The downloads run side by side: the 8 MB parlor model used to wait for the other two.
+      // Load the room, lightmaps and HDR data concurrently.
       const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
       const dracoLoader = new DRACOLoader();
       dracoLoader.setDecoderPath('./draco/');
       const gltfLoader = new GLTFLoader();
       gltfLoader.setDRACOLoader(dracoLoader);
-      const hdrLoad = new HDRLoader().loadAsync(manifest.envHdr);
-      const lightmapLoad = loadCyclesLightMaps(manifest, maxAniso);
-      let modelShare = 0;
-      let modelStage = false;
-      const showModel = () => this.setLoading(44 + modelShare * 44, 'Dressing the mahogany parlor & tournament table…');
-      const gltfLoad = gltfLoader.loadAsync(manifest.glb, (e) => {
-        if (e.lengthComputable && e.total > 0) modelShare = Math.min(1, e.loaded / e.total);
-        if (modelStage) showModel();
-      });
+      // Report overlapping transfers together. Keep decode and shader warmup
+      // separate so a cached room cannot make a slow sky appear to stall.
+      const progress = { room: 0, lamps: 0, maps: 0, street: 0, field: 0 };
+      const update = (part: keyof typeof progress, value: number) => {
+        if (progress[part] >= 1) return;
+        progress[part] = Math.min(value, 1);
+        const { room, lamps, maps, street, field } = progress;
+        const pct = Math.floor(6 + room * 20 + lamps * 4 + maps * 4 + street * 33 + field * 23);
+        this.setLoading(pct, `Setting the table · ${pct}%`);
+      };
+      const transfer = (part: keyof typeof progress, estimate: number) =>
+        (e: ProgressEvent) => update(part, Math.min(0.96, e.loaded / (e.total || estimate)));
+      const hdrLoad = loadRoomEnvironment()
+        .then(hdr => { update('lamps', 1); return hdr; });
+      const streetLoad = new HDRLoader().loadAsync('./skies/parlor/cobblestone_street_night_4k.hdr', transfer('street', 28200000))
+        .then(hdr => { update('street', 1); return hdr; });
+      const lightmapLoad = loadCyclesLightMaps(manifest, maxAniso, (done, total) => update('maps', done / total));
+      const lightfield = loadParlorLightfield().then(ready => { update('field', 1); return ready; });
+      const gltfLoad = gltfLoader.loadAsync(manifest.glb, transfer('room', 15900000))
+        .then(gltf => { update('room', 1); return gltf; });
       // The first failure is handled below; this keeps a second one from being logged as unhandled.
-      void Promise.allSettled([hdrLoad, lightmapLoad, gltfLoad]);
+      void Promise.allSettled([hdrLoad, lightmapLoad, gltfLoad, streetLoad]);
 
-      // 1. Load 360-deg Cycles indoor reflection probe HDR
-      this.setLoading(26, 'Calibrating emerald lamp reflections…');
-      const pmrem = new THREE.PMREMGenerator(this.renderer);
-      pmrem.compileEquirectangularShader();
-      const hdrTex = await hdrLoad;
-      hdrTex.mapping = THREE.EquirectangularReflectionMapping;
-      const envRT = pmrem.fromEquirectangular(hdrTex);
-      this.scene.environment = envRT.texture;
-      hdrTex.dispose();
-      pmrem.dispose();
+      // The offline CubeUV atlas works even without float color attachments.
+      this.scene.environment = await hdrLoad;
 
       // 2. Cycles HDR GI lightmaps
-      this.setLoading(36, 'Streaming Cycles path-traced lightmaps…');
       const lightmaps = await lightmapLoad;
 
       // 3. Load Draco-compressed parlor.glb using local offline decoder!
-      modelStage = true;
-      showModel();
       const gltf = await gltfLoad;
       const parlorRoot = gltf.scene;
-      const { lampMeshes, windowMaterial } = applyCyclesLightmapsToParlor(parlorRoot, manifest, lightmaps);
+      const { lampMeshes, windowMaterial, finishes } = applyCyclesLightmapsToParlor(parlorRoot, manifest, lightmaps);
+      this.ballMatLib.setFinishes(finishes);
+      this.cueRig.setFinishes(finishes);
+      const ready = await lightfield;
+      if (window.__FELT__) window.__FELT__.lightfieldReady = ready;
+      const street = await streetLoad;
+      const gl = this.renderer.getContext();
+      prepareStreet(street, !!(gl.getExtension('EXT_color_buffer_float') ||
+        gl.getExtension('EXT_color_buffer_half_float')), maxAniso);
+      if (windowMaterial) windowMaterial.uniforms.uStreet.value = street;
+      else street.dispose();
       this.windowMaterial = windowMaterial;
       this.scene.add(parlorRoot);
       dracoLoader.dispose();
@@ -320,6 +365,16 @@ class FeltAndBrassApp {
       // 5. Initialize VFX & Camera Rig
       this.vfx = new ParlorVfxSystem(manifest.table.relicTrayCenter);
       this.scene.add(this.vfx.group);
+      const casters = [this.ballsGroup, this.cueRig.group, this.vfx.group];
+      const shadow = new ShadowCache();
+      this.renderer.shadowMap.autoUpdate = false;
+      // Called after the graph has current world matrices, before the shadow pass.
+      this.scene.onBeforeRender = () => {
+        if (shadow.changed(casters)) this.renderer.shadowMap.needsUpdate = true;
+      };
+      this.canvas.addEventListener('webglcontextrestored', () => {
+        this.renderer.shadowMap.needsUpdate = true;
+      });
       this.camRig = new ParlorCameraRig(this.camera, lampMeshes);
 
       this.syncBallMeshes(0);
@@ -339,8 +394,7 @@ class FeltAndBrassApp {
 
       requestAnimationFrame(this.loop);
     } catch (err) {
-      console.error('[Felt & Brass] Asset load failed:', err);
-      this.elLoadStatus.textContent = 'Failed to initialize WebGL2 parlor scene.';
+      loadingFailed(err);
     }
   }
 
@@ -358,7 +412,8 @@ class FeltAndBrassApp {
     keyLight.shadow.camera.near = 0.5;
     keyLight.shadow.camera.far = 3.2;
     keyLight.shadow.bias = -0.0004;
-    keyLight.shadow.normalBias = 0.012;
+    keyLight.shadow.normalBias = 0.0014;
+    keyLight.shadow.radius = 2.5;
     this.scene.add(keyLight);
     this.scene.add(keyLight.target);
 
@@ -380,12 +435,119 @@ class FeltAndBrassApp {
   // RUN LIFECYCLE & UI FLOW
   // =========================================================================
 
-  private startNewRun(isDaily: boolean): void {
+  private titleRack(): BilliardsSim {
+    const sim = new BilliardsSim(0x1898f317);
+    // A still life near the camera. Live racks always come from setupAnte.
+    // Offsets across and into the view, in metres. The 8 sits between a
+    // striped ball and the spotted cue ball to catch both in its clear coat.
+    const positions = [
+      [-0.079, -0.048], [0.094, 0.026], [-0.19, 0.31], [0.17, 0.38],
+      [-0.047, 0.058], [0, 0], [-0.12, 0.15], [0.073, 0.17],
+      [0.175, 0.096], [-0.365, 0.176], [0.27, 0.14],
+    ];
+    sim.balls.forEach((b, i) => {
+      if (!positions[i]) return;
+      const [across, depth] = positions[i];
+      b.x = -0.34 + 0.54 * across + 0.842 * depth;
+      b.z = 0.06 + 0.842 * across - 0.54 * depth;
+    });
+    return sim;
+  }
+
+  private nextGhostRack(fresh = false): void {
+    const game = fresh || !this.match || this.match.complete ? new GhostMatch(Date.now()) : this.match;
+    this.startNewRun(false, -1, game);
+    this.camRig.userWantsOverhead = true;
+    this.elBtnCam.classList.add('active');
+    this.showMatch();
+  }
+
+  private showMatch(): void {
+    const game = this.match;
+    if (!game) return;
+    const rolling = this.sim.phase === 'shooting';
+    const opening = this.sim.shotIndexInRack === 0;
+    this.elBtnCam.disabled = game.placing;
+    const names = ['','yellow 1','blue 2','red 3'];
+    setText(document.getElementById('match-score')!, `You ${game.player}  ·  ${game.ghost} Ghost`);
+    setText(document.getElementById('match-goal')!, game.complete ?
+      (game.player > game.ghost ? 'You beat the ghost!' : 'The ghost wins.') :
+      game.message || (game.placing ? TOUCH ? 'Ball in hand. Tap the cloth to place the white.' :
+      'Ball in hand. Click the cloth or use arrows. Enter to set.' :
+      rolling ? 'Shot in play' : `Pot the ${names[game.next]}.`));
+    setText(document.getElementById('match-rule')!, game.complete ? game.message : game.message ? '' :
+      'Play 1, 2, 3 in order. A miss or scratch loses the rack.');
+    const action = document.getElementById('match-action')!;
+    action.classList.toggle('hidden', !game.message && (!opening || rolling));
+    action.textContent = game.complete ? 'New match' : game.message ? 'Next rack' : game.placing ? 'Set cue ball' : 'Reposition';
+    document.getElementById('btn-restart-pause')!.textContent = 'NEW MATCH';
+  }
+
+  private setCueAt(x: number, y: number): void {
+    if (!this.match?.placing) return;
+    const eye = this.camera.position;
+    this.tmpVec.set(2 * x / innerWidth - 1, 1 - 2 * y / innerHeight, 0.5).unproject(this.camera).sub(eye);
+    const t = (FELT_Y + BALL_RADIUS - eye.y) / this.tmpVec.y;
+    const point = { x: eye.x + t * this.tmpVec.x, z: eye.z + t * this.tmpVec.z };
+    if (t > 0) this.placeCue(point);
+  }
+
+  private placeCue(point: { x: number; z: number }): void {
+    if (canPlace(this.sim, point)) {
+      Object.assign(this.sim.getCueBall(), point);
+      this.pointAimAtNearestBall();
+      this.showMatch();
+    } else {
+      setText(document.getElementById('match-goal')!, 'Choose clear cloth, away from balls and pockets.');
+    }
+  }
+
+  private playDrill(index: number, keepAim = false): void {
+    const previous = keepAim ? this.school.shot : null;
+    const overhead = !this.school.active || this.camRig.userWantsOverhead;
+    this.startNewRun(false, index);
+    this.camRig.userWantsOverhead = overhead;
+    this.elBtnCam.classList.toggle('active', overhead);
+    if (previous) {
+      this.aimAngle = previous.angle;
+      this.sideSpin = previous.sideSpin;
+      this.topSpin = previous.topSpin;
+      this.updateSpinWidget();
+    }
+  }
+
+  private restart(): void {
+    if (this.match) this.nextGhostRack(true);
+    else if (this.school.active) this.playDrill(this.school.index);
+    else this.startNewRun(this.sim.isDaily);
+  }
+
+  private returnToTitle(): void {
+    this.resetControls();
+    this.isPaused = false;
+    this.isTitle = true;
+    this.school.reset();
+    this.match = null;
+    this.elHud.classList.remove('ghost');
+    this.sim = this.titleRack();
+    this.clearBallVisuals();
+    this.elCalloutLayer.replaceChildren();
+    this.elPauseOverlay.classList.add('hidden');
+    this.elHud.classList.add('hidden');
+    this.elTitle.classList.remove('hidden');
+  }
+
+  private startNewRun(isDaily: boolean, drill = -1, match: GhostMatch | null = null): void {
+    this.match = match;
+    this.elHud.classList.toggle('ghost', !!match);
+    this.resetControls();
+    this.school.reset(drill);
+    this.elCalloutLayer.replaceChildren();
     this.audio.unlock();
     const seed = isDaily
       ? getDailyParlorSeed().seed
       : ((Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0) || 0x1898f317;
-    this.sim = new BilliardsSim(seed, isDaily);
+    this.sim = match ? match.rack() : drill >= 0 ? practiceRack(drill) : new BilliardsSim(seed, isDaily);
     this.isTitle = false;
     this.isPaused = false;
     this.lastReportedScore = -1;
@@ -407,6 +569,7 @@ class FeltAndBrassApp {
     this.elPauseOverlay.classList.add('hidden');
     this.elEndOverlay.classList.add('hidden');
     if (!this.cleanCoverMode) this.elHud.classList.remove('hidden');
+    this.elBtnCam.disabled = false;
     this.elBtnCam.classList.remove('active');
   }
 
@@ -443,6 +606,7 @@ class FeltAndBrassApp {
     let bestTarget: BallState | null = null;
     for (const b of this.sim.balls) {
       if (b.kind === 'cue' || b.potted || b.shattered || b.kind === 'obsidian') continue;
+      if (this.match && b.id !== this.match.next) continue;
       const d = Math.hypot(b.x - cue.x, b.z - cue.z);
       if (d < bestDist) {
         bestDist = d;
@@ -480,6 +644,7 @@ class FeltAndBrassApp {
       card.addEventListener('click', () => {
         this.audio.playRelicSelect();
         this.sim.selectRelicAndAdvance(relicId);
+        this.elHud.inert = false;
         this.elRelicOverlay.classList.add('hidden');
         this.clearBallVisuals();
         this.syncBallMeshes(0);
@@ -490,7 +655,9 @@ class FeltAndBrassApp {
       container.appendChild(card);
     }
 
+    this.elHud.inert = true;
     this.elRelicOverlay.classList.remove('hidden');
+    container.querySelector('button')?.focus({ preventScroll: true });
   }
 
   private openEndOverlay(isVictory: boolean): void {
@@ -531,11 +698,14 @@ class FeltAndBrassApp {
       ${owaBadge}
     `;
 
+    this.elHud.inert = true;
     this.elEndOverlay.classList.remove('hidden');
+    document.getElementById('btn-play-again')!.focus({ preventScroll: true });
   }
 
   private reportOwaScore(): void {
-    const score = this.sim.getLiveTotalScore();
+    if (this.school.active || this.match) return;
+    const score = this.sim.totalScore;
     if (score > 0 && score !== this.lastReportedScore) {
       this.lastReportedScore = score;
       this.saveBestRun(score);
@@ -558,11 +728,14 @@ class FeltAndBrassApp {
     for (const vis of this.ballVisuals.values()) {
       this.ballsGroup.remove(vis.mesh);
       this.ballsGroup.remove(vis.shadow);
+      (vis.shadow.material as THREE.Material).dispose();
     }
     this.ballVisuals.clear();
+    this.cueRig.reset();
   }
 
   private syncBallMeshes(dt: number): void {
+    this.reflections.begin();
     const activeIds = new Set<number>();
 
     for (const b of this.sim.balls) {
@@ -575,9 +748,11 @@ class FeltAndBrassApp {
         if (vis) {
           this.ballsGroup.remove(vis.mesh);
           this.ballsGroup.remove(vis.shadow);
+          (vis.shadow.material as THREE.Material).dispose();
         }
         const geo = b.kind === 'shard' ? this.shardGeo : this.sphereGeo;
         const mat = this.ballMatLib.getMaterial(b.kind, b.number);
+        this.reflections.attach(mat);
         const mesh = new THREE.Mesh(geo, mat);
         mesh.castShadow = b.kind !== 'shard' && b.kind !== 'phantom';
         mesh.receiveShadow = true;
@@ -587,6 +762,11 @@ class FeltAndBrassApp {
           (b.id * 2.13) % (Math.PI * 2),
           ((b.id * 0.71) % 0.8) - 0.4,
         );
+        if (this.isTitle) {
+          if (b.kind === 'iron8') mesh.rotation.set(-0.31, -1.16, 0.18, 'YXZ');
+          if (b.number === 1) mesh.rotation.set(-0.39, -1.06, -0.31, 'YXZ');
+          if (b.number === 10) mesh.rotation.set(-0.5, -0.57, -0.56, 'YXZ');
+        }
         this.ballsGroup.add(mesh);
 
         const shadowMat = new THREE.MeshBasicMaterial({
@@ -618,12 +798,14 @@ class FeltAndBrassApp {
           vis.mesh.quaternion.premultiply(this.tmpQuat);
         }
       }
+      this.reflections.add(b, vis.mesh);
     }
 
     for (const [id, vis] of this.ballVisuals.entries()) {
       if (!activeIds.has(id)) {
         this.ballsGroup.remove(vis.mesh);
         this.ballsGroup.remove(vis.shadow);
+        (vis.shadow.material as THREE.Material).dispose();
         this.ballVisuals.delete(id);
       }
     }
@@ -631,6 +813,28 @@ class FeltAndBrassApp {
 
   private handleSimEvents(events: SimEvent[]): void {
     for (const ev of events) {
+      if (this.school.active || this.match) {
+        if (this.match) {
+          this.match.record(ev);
+          if (ev.type === 'shot_settled') {
+            this.showMatch();
+            if (!this.match.message) {
+              this.topSpin = this.sideSpin = 0;
+              this.updateSpinWidget();
+              this.pointAimAtNearestBall();
+            }
+          }
+        }
+        if (ev.type === 'shot_settled' && this.school.shot) {
+          this.school.finish(judgeDrill(this.school.current, this.sim, this.school.shot, this.school.record?.targetPath));
+        }
+        if (ev.type === 'pocket_pot') {
+          this.audio.playPocketPot(1, false, ev.railBounces);
+          this.vfx.spawnPocketBurst(ev.x, ev.z, false);
+        }
+        if (ev.type === 'scratch') this.audio.playScratch(false);
+        if (!['cue_strike', 'rail_hit', 'ball_hit'].includes(ev.type)) continue;
+      }
       switch (ev.type) {
         case 'cue_strike':
           this.audio.playCueStrike(ev.power, ev.heavyBreak);
@@ -672,7 +876,6 @@ class FeltAndBrassApp {
           this.vfx.spawnGlassShatter(ev.x, ev.z);
           this.triggerSlowMo(0.52, ev.x, ev.z, 0.020);
           this.spawnCallout(`SHATTER +${ev.chips} · +${ev.multAdd}×`, ev.x, ev.z, 'cyan');
-          this.reportOwaScore();
           break;
 
         case 'bumper_hit':
@@ -680,7 +883,6 @@ class FeltAndBrassApp {
           this.vfx.spawnShockwave(ev.x, ev.z, 0xffcc52, 0.28);
           this.camRig.addShake(0.012);
           this.spawnCallout(`${REMIX.words.bumperName} +${ev.chips} · +${ev.multAdd}×`, ev.x, ev.z, 'gold');
-          this.reportOwaScore();
           break;
 
         case 'draw_trail_boost':
@@ -717,7 +919,6 @@ class FeltAndBrassApp {
               this.triggerSlowMo(0.55, ev.x, ev.z, 0.015);
             }
           }
-          this.reportOwaScore();
           break;
         }
 
@@ -790,7 +991,7 @@ class FeltAndBrassApp {
   // HUD UPDATES
   // =========================================================================
 
-  private updateHud(): void {
+  private updateHud(scratchRisk = false): void {
     const spec = this.sim.anteSpec;
     setText(this.elAnteLabel, `ANTE ${spec.roman} · ${spec.title}`);
     setText(this.elModeBadge, this.sim.isDaily ? 'DAILY' : spec.isEndless ? 'ENDLESS' : 'RUN');
@@ -852,23 +1053,27 @@ class FeltAndBrassApp {
 
     // Power Bar & Contextual Hint
     this.elPowerFill.style.width = `${Math.round(this.pullPower * 100)}%`;
-    if (this.sim.phase === 'shooting') {
-      setLabel(this.elPowerPct, 'IN PLAY');
-      setLabel(this.elStatusHint, 'Balls rolling across the baize…');
-    } else if (this.pullPower > 0.01) {
-      setLabel(this.elPowerPct, `${Math.round(this.pullPower * 100)}%`, 'power');
-      setLabel(this.elStatusHint, TOUCH ? 'Let go to shoot · Slide back up to cancel' : 'Let go to shoot · Right-click or Esc to cancel');
-    } else {
-      setLabel(this.elPowerPct, 'READY');
-      setLabel(this.elStatusHint, TOUCH ? 'Tap a ball or drag sideways to aim' : 'Click a ball or drag sideways to aim');
-    }
+    const moving = this.sim.phase === 'shooting';
+    const pulling = this.pullPower > 0.01;
+    const done = this.school.result || this.match?.message;
+    const prompt = done ? 'Choose the next shot above' : this.match?.placing ? 'Place the white, then set the cue ball'
+      : moving ? 'Balls in play'
+      : scratchRisk ? 'Scratch risk · Change the angle or spin'
+      : pulling ? (TOUCH ? 'Release to shoot · Slide up to cancel' : 'Release to shoot · Esc to cancel')
+      : this.school.active ? 'Pull down and release to shoot'
+      : TOUCH ? 'Tap a ball or drag sideways to aim' : 'Click a ball or drag sideways to aim';
+    if (pulling) setLabel(this.elPowerPct, `${Math.round(this.pullPower * 100)}%`, 'power');
+    else setLabel(this.elPowerPct, done ? 'SETTLED' : moving ? 'IN PLAY' : 'READY');
+    setLabel(this.elStatusHint, prompt);
+    this.elStatusHint.classList.toggle('scratch', scratchRisk);
     this.updateCoach();
   }
 
   /** Before the first shot at a rack: what to score, and for somebody who has never shot, how. */
   private updateCoach(): void {
     const sim = this.sim;
-    const show = sim.phase === 'aiming' && sim.shotIndexInRack === 0 && this.pullPower < 0.02 && !this.isTitle;
+    this.elHud.classList.toggle('can-aim', this.canAimNow() && this.pullPower < 0.02);
+    const show = !this.match && !this.school.active && sim.phase === 'aiming' && sim.shotIndexInRack === 0 && this.pullPower < 0.02 && !this.isTitle;
     this.elCoach.classList.toggle('hidden', !show);
     if (!show) return;
     setText(this.elCoachGoal, `Score ${sim.anteSpec.targetScore.toLocaleString()} in ${sim.shotsRemaining} shots`);
@@ -883,12 +1088,18 @@ class FeltAndBrassApp {
     this.elSpinDot.style.left = `${50 + this.sideSpin * 32}%`;
     this.elSpinDot.style.top = `${50 - this.topSpin * 32}%`;
 
-    if (this.topSpin > 0.18) this.elSpinVert.textContent = `FOLLOW ${Math.round(this.topSpin * 100)}%`;
-    else if (this.topSpin < -0.18) this.elSpinVert.textContent = `DRAW ${Math.round(-this.topSpin * 100)}%`;
-    else this.elSpinVert.textContent = 'STUN CENTER';
+    const vertical = Math.round(Math.abs(this.topSpin) * 100);
+    const lateral = Math.round(Math.abs(this.sideSpin) * 100);
+    const spin = [vertical ? `${vertical}% ${this.topSpin > 0 ? 'follow' : 'draw'}` : '',
+      lateral ? `${lateral}% ${this.sideSpin > 0 ? 'right' : 'left'}` : ''].filter(Boolean).join(' · ') || 'Center';
+    this.elSpinPad.setAttribute('aria-label', 'Cue ball strike point · ' + spin);
+    this.elSpinPad.dataset.tip = spin;
+    if (this.topSpin > 0) this.elSpinVert.textContent = `FOLLOW ${Math.round(this.topSpin * 100)}%`;
+    else if (this.topSpin < 0) this.elSpinVert.textContent = `DRAW ${Math.round(-this.topSpin * 100)}%`;
+    else this.elSpinVert.textContent = 'CENTER';
 
-    if (this.sideSpin > 0.18) this.elSpinSide.textContent = `RIGHT ENG ${Math.round(this.sideSpin * 100)}%`;
-    else if (this.sideSpin < -0.18) this.elSpinSide.textContent = `LEFT ENG ${Math.round(-this.sideSpin * 100)}%`;
+    if (this.sideSpin > 0) this.elSpinSide.textContent = `RIGHT ENG ${Math.round(this.sideSpin * 100)}%`;
+    else if (this.sideSpin < 0) this.elSpinSide.textContent = `LEFT ENG ${Math.round(-this.sideSpin * 100)}%`;
     else this.elSpinSide.textContent = 'NO SIDE';
   }
 
@@ -897,6 +1108,25 @@ class FeltAndBrassApp {
   // =========================================================================
 
   private bindUiEvents(): void {
+    document.getElementById('btn-review')!.onclick = () => {
+      const { shot, result, index } = this.school;
+      if (!result || !shot) return;
+      this.playDrill(index, true);
+      this.school.replaying = true;
+      this.pullPower = shot.power;
+      this.executeStrike();
+    };
+    document.getElementById('btn-ghost')!.onclick = () => this.nextGhostRack(true);
+    document.getElementById('match-exit')!.onclick = () => this.returnToTitle();
+    document.getElementById('match-action')!.onclick = () => {
+      if (!this.match) return;
+      if (this.match.message) return this.nextGhostRack();
+      if (this.sim.shotIndexInRack) return;
+      this.resetControls();
+      this.match.placing = !this.match.placing;
+      if (this.match.placing && !this.camRig.userWantsOverhead) this.toggleOverheadView();
+      this.showMatch();
+    };
     document.getElementById('btn-play-run')!.addEventListener('click', () => this.startNewRun(false));
     document.getElementById('btn-play-daily')!.addEventListener('click', () => this.startNewRun(true));
     // The arcade's frame blocks new tabs, so there the arcade opens the link. Enter on it must not start a run.
@@ -918,6 +1148,8 @@ class FeltAndBrassApp {
     document.getElementById('btn-draft-skip')!.addEventListener('click', () => {
       this.audio.playRelicSelect();
       this.sim.selectRelicAndAdvance(null);
+      this.reportOwaScore();
+      this.elHud.inert = false;
       this.elRelicOverlay.classList.add('hidden');
       this.clearBallVisuals();
       this.syncBallMeshes(0);
@@ -929,27 +1161,37 @@ class FeltAndBrassApp {
     this.elBtnMute.addEventListener('click', () => this.toggleMute());
     document.getElementById('btn-pause')!.addEventListener('click', () => this.setPaused(!this.isPaused));
     document.getElementById('btn-resume')!.addEventListener('click', () => this.setPaused(false));
-    document.getElementById('btn-restart-pause')!.addEventListener('click', () => this.startNewRun(this.sim.isDaily));
-    document.getElementById('btn-title-pause')!.addEventListener('click', () => {
-      this.isPaused = false;
-      this.isTitle = true;
-      this.elPauseOverlay.classList.add('hidden');
-      this.elHud.classList.add('hidden');
-      this.elTitle.classList.remove('hidden');
-    });
+    document.getElementById('btn-restart-pause')!.addEventListener('click', () => this.restart());
+    document.getElementById('btn-title-pause')!.addEventListener('click', () => this.returnToTitle());
+    for (const [id, sign] of [['nudge-left', -1], ['nudge-right', 1]] as const) {
+      const nudge = document.getElementById(id)!;
+      const step = () => {
+        if (!this.canAimNow()) return;
+        this.aimAngle = (this.aimGoal ?? this.aimAngle) + sign * 0.0015;
+        this.aimGoal = null;
+      };
+      nudge.onpointerdown = e => {
+        if (e.button !== 0 || !this.canAimNow()) return;
+        nudge.setPointerCapture(e.pointerId);
+        step();
+        this.nudging = { sign, held: 0 };
+      };
+      nudge.onlostpointercapture = () => { this.nudging = null; };
+      nudge.onclick = e => { if (!e.detail) step(); };
+    }
 
     // Spin widget click/drag & center reset
     document.getElementById('btn-spin-reset')!.addEventListener('click', () => {
+      if (!this.canAimNow()) return;
       this.topSpin = 0;
       this.sideSpin = 0;
       this.updateSpinWidget();
     });
 
-    let spinDragging = false;
     const updateSpinFromPointer = (ev: PointerEvent) => {
       const rect = this.elSpinPad.getBoundingClientRect();
-      const nx = ((ev.clientX - (rect.left + rect.width * 0.5)) / (rect.width * 0.36));
-      const ny = -((ev.clientY - (rect.top + rect.height * 0.5)) / (rect.height * 0.36));
+      const nx = ((ev.clientX - (rect.left + rect.width * 0.5)) / (rect.width * 0.32));
+      const ny = -((ev.clientY - (rect.top + rect.height * 0.5)) / (rect.height * 0.32));
       const len = Math.hypot(nx, ny);
       if (len > 1) {
         this.sideSpin = nx / len;
@@ -966,19 +1208,27 @@ class FeltAndBrassApp {
     };
     this.elSpinPad.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
-      spinDragging = true;
+      if (!this.canAimNow() || this.spinPointer !== null) return;
+      this.spinPointer = e.pointerId;
       this.elSpinPad.setPointerCapture(e.pointerId);
       updateSpinFromPointer(e);
     });
     this.elSpinPad.addEventListener('pointermove', (e) => {
-      if (!spinDragging) return;
+      if (e.pointerId !== this.spinPointer || !this.canAimNow()) return;
       e.stopPropagation();
       updateSpinFromPointer(e);
     });
     this.elSpinPad.addEventListener('pointerup', (e) => {
-      if (!spinDragging) return;
-      spinDragging = false;
+      if (e.pointerId !== this.spinPointer) return;
+      this.spinPointer = null;
       this.elSpinPad.releasePointerCapture(e.pointerId);
+    });
+
+    this.elSpinPad.addEventListener('lostpointercapture', (e) => {
+      if (this.spinPointer === e.pointerId) this.spinPointer = null;
+    });
+    this.elPowerPlaque.addEventListener('lostpointercapture', (e) => {
+      if (this.powerPointer === e.pointerId) this.cancelPullback();
     });
 
     // Direct drag on bottom-left Power Plaque to pull cue & strike!
@@ -986,22 +1236,35 @@ class FeltAndBrassApp {
       if (!this.canAimNow()) return;
       e.stopPropagation();
       this.audio.unlock();
-      this.powerBarDragging = true;
+      if (this.pointerId !== null || this.powerPointer !== null || this.spaceCharging || e.button !== 0) return;
+      this.commitAim();
+      this.powerPointer = e.pointerId;
+      this.powerAxis = null;
+      this.pointerStartX = e.clientX;
       this.pointerStartY = e.clientY;
-      this.pullPower = 0.08;
+      this.pullPower = 0;
       this.elPowerPlaque.setPointerCapture(e.pointerId);
     });
     this.elPowerPlaque.addEventListener('pointermove', (e) => {
-      if (!this.powerBarDragging) return;
+      if (this.powerPointer !== e.pointerId || !this.canAimNow()) return;
       e.stopPropagation();
-      const rect = this.elPowerPlaque.getBoundingClientRect();
-      const fracX = (e.clientX - rect.left) / rect.width;
-      const fracY = (e.clientY - this.pointerStartY) / 140;
-      this.pullPower = THREE.MathUtils.clamp(Math.max(fracX, fracY), 0.05, 1.0);
+      const dx = e.clientX - this.pointerStartX;
+      const dy = e.clientY - this.pointerStartY;
+      if (this.powerAxis === null) {
+        if (Math.hypot(dx, dy) < 6) return;
+        this.powerAxis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+      }
+      if (this.powerAxis === 'y') {
+        this.pullPower = THREE.MathUtils.clamp((dy - 6) / 140, 0, 1);
+      } else {
+        const rect = this.elPowerRail.getBoundingClientRect();
+        const fraction = (e.clientX - rect.left - this.elPowerRail.clientLeft) / this.elPowerRail.clientWidth;
+        this.pullPower = dy < -14 ? 0 : THREE.MathUtils.clamp(fraction, 0, 1);
+      }
     });
     this.elPowerPlaque.addEventListener('pointerup', (e) => {
-      if (!this.powerBarDragging) return;
-      this.powerBarDragging = false;
+      if (this.powerPointer !== e.pointerId || !this.canAimNow()) return;
+      this.powerPointer = null;
       this.elPowerPlaque.releasePointerCapture(e.pointerId);
       if (this.pullPower >= 0.08) this.executeStrike();
       else this.pullPower = 0;
@@ -1026,13 +1289,17 @@ class FeltAndBrassApp {
     });
 
     this.canvas.addEventListener('pointerdown', (e) => {
+      if (this.match?.placing && !this.isPaused && e.button === 0) {
+        this.setCueAt(e.clientX, e.clientY); // Placement never charges the shot.
+        return;
+      }
       if (!this.canAimNow()) return;
       if (e.button === 2) {
         this.cancelPullback();
         return;
       }
       // The same pointer pressing again means its release was missed, for example in another window.
-      if (e.button !== 0 || (this.pointerId !== null && this.pointerId !== e.pointerId)) return;
+      if (this.spaceCharging || this.powerPointer !== null || e.button !== 0 || (this.pointerId !== null && this.pointerId !== e.pointerId)) return;
       this.cancelPullback();
       this.audio.unlock();
       this.pointerId = e.pointerId;
@@ -1040,7 +1307,6 @@ class FeltAndBrassApp {
       this.pointerStartX = e.clientX;
       this.pointerStartY = e.clientY;
       this.pointerLastX = e.clientX;
-      this.pointerStartAngle = this.aimAngle;
       this.canvas.setPointerCapture(e.pointerId);
     });
 
@@ -1051,6 +1317,7 @@ class FeltAndBrassApp {
 
       if (this.pointerMode === 'none') {
         if (dyTotal > 12 && Math.abs(dyTotal) >= Math.abs(dxTotal) * 1.1) {
+          this.commitAim();
           this.pointerMode = 'pull';
         } else if (Math.abs(dxTotal) > 8 && Math.abs(dxTotal) > Math.abs(dyTotal)) {
           this.pointerMode = 'aim';
@@ -1092,10 +1359,36 @@ class FeltAndBrassApp {
     this.canvas.addEventListener('lostpointercapture', dropPointer);
 
     window.addEventListener('keydown', (e) => {
-      // Prevent browser scrolling / focus tabbing on gameplay keys!
+      if (!this.isLoaded || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (this.school.choosing) {
+        if (e.code === 'Escape') this.school.close();
+        return;
+      }
+      if (this.match?.placing && !this.isPaused) {
+        if (e.code === 'Enter' && !(e.target instanceof HTMLElement && e.target.closest('button, a'))) {
+          e.preventDefault();
+          if (!e.repeat) document.getElementById('match-action')!.click();
+          return;
+        }
+        if (e.code.startsWith('Arrow')) {
+          e.preventDefault();
+          const cue = this.sim.getCueBall();
+          const step = e.shiftKey ? 0.005 : 0.04;
+          const right = e.code === 'ArrowRight' ? step : e.code === 'ArrowLeft' ? -step : 0;
+          const down = e.code === 'ArrowDown' ? step : e.code === 'ArrowUp' ? -step : 0;
+          const tall = this.camera.aspect < 0.9;
+          this.placeCue({ x: cue.x + (tall ? -down : right), z: cue.z + (tall ? right : down) });
+          return;
+        }
+      }
+      if (e.repeat && !this.keysHeld.has(e.code)) return;
+      if (e.target instanceof HTMLElement && e.target.closest('button, a') && (e.code === 'Enter' || (e.code === 'Space' && !this.canAimNow()))) return;
+      if (e.code === 'Tab' && (this.isTitle || this.isPaused || !this.canAimNow() || this.school.active || this.match)) return;
+      // Prevent scrolling on gameplay keys.
       if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) {
         e.preventDefault();
       }
+      if (e.repeat) return;
       this.keysHeld.add(e.code);
 
       if (e.code === 'KeyM') {
@@ -1109,21 +1402,22 @@ class FeltAndBrassApp {
       if (e.code === 'Escape') {
         if (this.pullPower > 0 || this.spaceCharging) {
           this.cancelPullback();
-        } else if (this.sim.phase === 'aiming' || this.sim.phase === 'shooting') {
+        } else if (this.match || this.school.active || this.sim.phase === 'aiming' || this.sim.phase === 'shooting') {
           this.setPaused(!this.isPaused);
         }
         return;
       }
       if (e.code === 'KeyP') {
-        if (this.sim.phase === 'aiming' || this.sim.phase === 'shooting') {
+        if (this.match || this.school.active || this.sim.phase === 'aiming' || this.sim.phase === 'shooting') {
           this.setPaused(!this.isPaused);
         }
         return;
       }
       if (e.code === 'KeyR' && !e.metaKey && !e.ctrlKey) {
-        this.startNewRun(this.sim.isDaily);
+        this.restart();
         return;
       }
+      if (this.isPaused) return;
       if (e.code === 'KeyV' || e.code === 'Tab') {
         this.toggleOverheadView();
         return;
@@ -1134,12 +1428,19 @@ class FeltAndBrassApp {
         this.updateSpinWidget();
         return;
       }
-      if (e.code === 'Space' && this.canAimNow() && !e.repeat) {
+      if (e.code === 'Space' && this.canAimNow() && this.pointerId === null && this.powerPointer === null) {
         this.audio.unlock();
+        this.commitAim();
+        this.lessonPowerHold = 0;
         this.spaceCharging = true;
       }
     });
 
+    window.addEventListener('blur', () => this.resetControls());
+    document.addEventListener('visibilitychange', () => {
+      this.resetControls();
+      this.lastTime = null;
+    });
     window.addEventListener('keyup', (e) => {
       this.keysHeld.delete(e.code);
       if (e.code === 'Space' && this.spaceCharging) {
@@ -1154,44 +1455,67 @@ class FeltAndBrassApp {
   }
 
   private canAimNow(): boolean {
-    return this.isLoaded && !this.isTitle && !this.isPaused && this.sim.phase === 'aiming';
+    return this.isLoaded && !this.isTitle && !this.isPaused && !this.school.choosing &&
+      !this.match?.placing && !this.match?.message && !this.school.result && this.sim.phase === 'aiming';
+  }
+
+  private resetControls(): void {
+    this.keysHeld.clear();
+    this.nudging = null;
+    this.spinPointer = null;
+    this.aimGoal = null;
+    this.cancelPullback();
   }
 
   private cancelPullback(): void {
     this.pullPower = 0;
     this.spaceCharging = false;
     this.pointerMode = 'none';
-    this.powerBarDragging = false;
+    this.powerPointer = null;
+    this.pointerId = null;
+  }
+
+  private commitAim(): void {
+    if (this.aimGoal !== null) this.aimAngle = this.aimGoal;
+    this.aimGoal = null;
   }
 
   private executeStrike(): void {
+    if (!this.canAimNow()) return;
     const cue = this.sim.getCueBall();
-    if (this.aimGoal !== null) this.aimAngle = this.aimGoal;
-    this.aimGoal = null;
+    this.commitAim();
     if (!this.hasShot) {
       this.hasShot = true;
       writeStored(SHOT_KEY, '1');
     }
     const power = Math.max(0.08, Math.min(1.0, this.pullPower));
-    this.cueRig.triggerStrike(cue.x, cue.z, this.aimAngle, power);
+    this.cueRig.triggerStrike(cue.x, cue.z, this.aimAngle, power, this.topSpin, this.sideSpin);
+    if (this.school.active) {
+      this.school.shot = { angle: this.aimAngle, power, topSpin: this.topSpin, sideSpin: this.sideSpin };
+      this.school.update();
+    }
+    if (this.school.active) this.school.record = this.sim.recordStroke();
+    this.match?.beginShot();
     this.sim.strike({
       angle: this.aimAngle,
       power,
       topSpin: this.topSpin,
       sideSpin: this.sideSpin,
     });
+    if (this.match) this.showMatch();
     this.pullPower = 0;
     this.spaceCharging = false;
     this.updateHud();
   }
 
   private toggleOverheadView(): void {
-    if (!this.camRig || this.isTitle) return;
+    if (!this.camRig || this.isTitle || (this.match?.placing && this.camRig.userWantsOverhead)) return;
     this.camRig.userWantsOverhead = !this.camRig.userWantsOverhead;
     this.elBtnCam.classList.toggle('active', this.camRig.userWantsOverhead);
   }
 
   private toggleMute(): void {
+    if (silentLaunch) return;
     writeStored(MUTE_KEY, this.audio.toggleMute() ? '1' : '0');
     const fade = this.elBtnMute.animate({ color: 'transparent' }, { duration: 90, fill: 'forwards' });
     fade.onfinish = () => {
@@ -1205,12 +1529,16 @@ class FeltAndBrassApp {
     const muted = this.audio.isMuted();
     this.elBtnMute.textContent = muted ? 'MUTE' : 'SFX';
     this.elBtnMute.classList.toggle('active', muted);
+    this.elBtnMute.setAttribute('aria-pressed', String(muted));
   }
 
   private setPaused(paused: boolean): void {
     this.isPaused = paused;
-    this.cancelPullback();
+    this.resetControls();
+    this.lastTime = null;
+    this.elHud.inert = paused;
     this.elPauseOverlay.classList.toggle('hidden', !paused);
+    if (paused) document.getElementById('btn-resume')!.focus({ preventScroll: true });
   }
 
   private processHeldKeys(dt: number): void {
@@ -1229,22 +1557,30 @@ class FeltAndBrassApp {
       this.aimAngle += 1.25 * fine * dt;
     }
 
+    if (this.nudging) {
+      this.nudging.held += dt;
+      if (this.nudging.held > 0.24) {
+        this.aimAngle += this.nudging.sign * dt * 0.043;
+        this.aimGoal = null;
+      }
+    }
+
     // Smooth English spin adjustment via W/S (follow/draw) and Q/E (left/right side)
     let spinChanged = false;
     if (this.keysHeld.has('KeyW') || this.keysHeld.has('ArrowUp')) {
-      this.topSpin = Math.min(1, this.topSpin + 1.45 * dt);
+      this.topSpin = Math.min(1, this.topSpin + 1.45 * fine * dt);
       spinChanged = true;
     }
     if (this.keysHeld.has('KeyS') || this.keysHeld.has('ArrowDown')) {
-      this.topSpin = Math.max(-1, this.topSpin - 1.45 * dt);
+      this.topSpin = Math.max(-1, this.topSpin - 1.45 * fine * dt);
       spinChanged = true;
     }
     if (this.keysHeld.has('KeyQ')) {
-      this.sideSpin = Math.max(-1, this.sideSpin - 1.45 * dt);
+      this.sideSpin = Math.max(-1, this.sideSpin - 1.45 * fine * dt);
       spinChanged = true;
     }
     if (this.keysHeld.has('KeyE')) {
-      this.sideSpin = Math.min(1, this.sideSpin + 1.45 * dt);
+      this.sideSpin = Math.min(1, this.sideSpin + 1.45 * fine * dt);
       spinChanged = true;
     }
     if (spinChanged) {
@@ -1257,8 +1593,17 @@ class FeltAndBrassApp {
     }
 
     if (this.spaceCharging) {
-      // Smooth sawtooth-hold cue pull-back up to 100% power!
-      this.pullPower = Math.min(1.0, this.pullPower + dt * 0.92);
+      // Let players release at the recommended power even on slower displays.
+      const mark = this.school.active && this.school.hints ? this.school.current.power : null;
+      if (this.lessonPowerHold > 0 && this.pullPower === mark) {
+        this.lessonPowerHold -= dt;
+      } else {
+        const next = Math.min(1, this.pullPower + dt * 0.92);
+        if (mark && this.pullPower < mark && mark <= next) {
+          this.pullPower = mark;
+          this.lessonPowerHold = 0.2;
+        } else this.pullPower = next;
+      }
     }
   }
 
@@ -1275,11 +1620,11 @@ class FeltAndBrassApp {
     this.elapsedTime += rawDt;
     this.bounce.update(this.elapsedTime);
 
-    if (!this.isPaused) {
+    if (!this.isPaused && !this.school.choosing) {
       this.processHeldKeys(rawDt);
 
       // Brief 0.35x cinematic slow-mo punch during epic bank/shatter/multi-pot moments!
-      let simScale = 1.0;
+      let simScale = this.school.replaying ? 0.45 : 1;
       if (this.slowMoTimer > 0) {
         this.slowMoTimer = Math.max(0, this.slowMoTimer - rawDt);
         simScale = REMIX.look.slowMotion;
@@ -1297,12 +1642,14 @@ class FeltAndBrassApp {
       this.syncBallMeshes(simDt);
 
       const cue = this.sim.getCueBall();
-      const showAim = !this.isTitle && !this.cleanCoverMode && this.sim.phase === 'aiming';
-      const pred = showAim ? this.sim.predictShot(this.aimAngle) : null;
+      const showAim = this.canAimNow() && !this.cleanCoverMode;
+      const readyPower = this.school.active && this.school.hints ? this.school.current.power : 0.55;
+      const pred = showAim ? this.sim.predictShot(this.aimAngle, this.pullPower ? Math.max(0.08, this.pullPower) : readyPower,
+        this.topSpin, this.sideSpin, this.school.active) : null;
 
       this.cueRig.update(
         rawDt,
-        showAim || this.cleanCoverMode,
+        showAim || (this.cleanCoverMode && !this.isTitle),
         cue.x,
         cue.z,
         this.cleanCoverMode ? 0.0 : this.aimAngle,
@@ -1321,7 +1668,8 @@ class FeltAndBrassApp {
       if (!this.cleanCoverMode) {
         const camState = this.camRig.update(rawDt, this.elapsedTime, {
           isTitle: this.isTitle,
-          isDraft: this.sim.phase === 'draft',
+          training: this.school.active || !!this.match,
+          isDraft: !this.match && !this.school.active && this.sim.phase === 'draft',
           isShooting: this.sim.phase === 'shooting',
           cueX: cue.x,
           cueZ: cue.z,
@@ -1344,11 +1692,22 @@ class FeltAndBrassApp {
       );
 
       if (!this.isTitle && !this.cleanCoverMode) {
-        this.updateHud();
+        if (pred) {
+          const drill = this.school.active && this.school.hints;
+          const angle = drill ? exampleStroke(this.school.current).angle - this.aimAngle : 0;
+          const delta = Math.atan2(Math.sin(angle), Math.cos(angle));
+          const facingMark = drill && Math.abs(delta) < 0.0012;
+          const aligned = facingMark && pred.targetPocketId === this.school.current.pocket;
+          const label = aligned ? 'On line' : facingMark ? 'Check tip' : drill ? `${delta < 0 ? '‹ ' : ''}${Math.abs(THREE.MathUtils.radToDeg(delta)).toFixed(1)}°${delta > 0 ? ' ›' : ''}` : 'Fine aim';
+          setText(this.elFine, label);
+          this.elFine.classList.toggle('aligned', !!aligned);
+        }
+        this.updateHud(!!pred?.hitPocketId);
+        this.elHud.classList.toggle('overhead', isOverhead);
       }
 
       const slowTint = Math.min(1, this.slowMoTimer * 2.4);
-      this.post.render(this.elapsedTime, rawDt, focusDistance, isOverhead, slowTint);
+      this.post.render(this.elapsedTime, rawDt, focusDistance, isOverhead, slowTint, this.isTitle);
     } else {
       this.post.render(this.elapsedTime, rawDt, 2.4, false, 0);
     }
@@ -1412,14 +1771,23 @@ class FeltAndBrassApp {
         this.elRelicOverlay.classList.add('hidden');
         this.openEndOverlay(victory);
       },
-      setCleanCoverMode: (on: boolean) => {
+      setCleanCoverMode: (on: boolean, portrait = false) => {
         this.cleanCoverMode = on;
         this.elTitle.classList.toggle('hidden', on || !this.isTitle);
         this.elHud.classList.toggle('hidden', on || this.isTitle);
         this.elRelicOverlay.classList.add('hidden');
         this.elPauseOverlay.classList.add('hidden');
         this.elEndOverlay.classList.add('hidden');
+        if (on && portrait && this.camRig) {
+          this.isTitle = true;
+          this.sim = this.titleRack();
+          this.clearBallVisuals();
+          this.syncBallMeshes(0);
+          this.camRig.snapImmediate(new THREE.Vector3(-0.72, 0.976, 0.30), new THREE.Vector3(-0.34, 0.858, 0.06), 30);
+          return;
+        }
         if (on && this.camRig) {
+          this.isTitle = false;
           // Showcase hero rack with exotic Gold, Glass, Magnet, Cast-Iron 8-Ball, far Golden Pocket & Brass Bumper under the 3 emerald lamps!
           this.sim = new BilliardsSim(0x1898c0de, false);
           this.sim.addRelic('crystal_rack');
@@ -1441,6 +1809,9 @@ class FeltAndBrassApp {
           this.cueRig.update(0, true, cue.x, cue.z, 0.0, 0.25, 0, 0, null);
         }
       },
+      inspectRender: this.post.inspect,
+      setLightfieldEnabled,
+      lightfieldReady: false,
       getBounceStats: () => this.bounce.stats(),
       setBounceEnabled: (on: boolean) => {
         this.bounce.setEnabled(on);
@@ -1464,9 +1835,31 @@ class FeltAndBrassApp {
         totalScore: this.sim.totalScore,
         shotsRemaining: this.sim.shotsRemaining,
         relics: [...this.sim.relics],
+        practice: this.school.index,
+        match: this.match && { player: this.match.player, ghost: this.match.ghost, placing: this.match.placing,
+          next: this.match.next, message: this.match.message },
+        made: this.school.result?.made ?? null,
+        aim: this.aimAngle,
+        cue: [this.sim.getCueBall().x, this.sim.getCueBall().z],
+        tip: [this.sideSpin, this.topSpin],
+        power: this.pullPower,
       }),
     };
   }
 }
 
-new FeltAndBrassApp();
+function loadingFailed(error: unknown): void {
+  console.error('[Felt & Brass] Unable to open the parlor', error);
+  document.getElementById('loading-overlay')!.dataset.failed = 'true';
+  document.getElementById('loading-status')!.textContent = 'Failed to load the parlor';
+  document.getElementById('loading-tip')!.textContent = 'Check your connection and that WebGL 2 is enabled.';
+  const reload = document.getElementById('btn-reload')!;
+  reload.classList.remove('hidden');
+  reload.onclick = () => location.reload();
+}
+
+try {
+  new FeltAndBrassApp();
+} catch (error) {
+  loadingFailed(error);
+}

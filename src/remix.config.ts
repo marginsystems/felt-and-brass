@@ -100,8 +100,9 @@ export const REMIX = {
   shot: {
     maxSpeed: 6.35, // m/s of a full stroke. 3 to 9
     minSpeed: 0.45, // m/s of the softest touch. 0.2 to 1.5, below maxSpeed
-    topSpin: 2.35, // how strongly follow and draw bite. 0 to 4
-    sideSpin: 28.0, // turns of side English, in radians a second. 0 to 60
+    topSpin: 2.35, // spin leverage per radius of vertical tip offset. 0 to 4
+    pivotLength: 0.48, // metres. A longer shaft pivot gives less cue-ball deflection.
+    sideSpin: 180, // side English in radians a second at full power. 0 to 230
   },
 
   table: {

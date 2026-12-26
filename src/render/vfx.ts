@@ -224,6 +224,8 @@ export class ParlorVfxSystem {
   private readonly goldenHalo: THREE.Mesh;
   private readonly goldenHaloMat: THREE.ShaderMaterial;
   private readonly goldenBeacon: THREE.PointLight;
+  // A small warm-green secondary lobe where the pocket beacon meets the cloth.
+  private readonly reflectedBeacon = new THREE.PointLight(0xc8dc75, 0, 0.32, 2);
   private readonly bumperGroup: THREE.Group;
   private readonly bumperHaloMat: THREE.ShaderMaterial;
   private readonly magnetPool: { mesh: THREE.Mesh; mat: THREE.ShaderMaterial }[] = [];
@@ -288,7 +290,7 @@ export class ParlorVfxSystem {
     this.group.add(this.goldenHalo);
 
     this.goldenBeacon = new THREE.PointLight(0xffcc58, 0, 0.52, 2.0);
-    this.group.add(this.goldenBeacon);
+    this.group.add(this.goldenBeacon, this.reflectedBeacon);
 
     // 3. Resonant Turned-Brass Bumper Pin + Delicate Clockwork Brass Compass Halo
     this.bumperGroup = new THREE.Group();
@@ -547,11 +549,13 @@ export class ParlorVfxSystem {
         this.goldenHalo.position.set(p.x, FELT_Y + 0.0036, p.z);
         this.goldenHaloMat.uniforms.uTime.value = time;
         this.goldenBeacon.position.set(p.x, FELT_Y + 0.09, p.z);
-        this.goldenBeacon.intensity = 0.48 + Math.sin(time * 3.8) * 0.12;
+        this.goldenBeacon.intensity = 0.105 + Math.sin(time * 3.8) * 0.026;
+        this.reflectedBeacon.position.set(p.x * 0.935, FELT_Y + 0.014, p.z * 0.84);
+        this.reflectedBeacon.intensity = this.goldenBeacon.intensity * 0.048;
       }
     } else {
       this.goldenHalo.visible = false;
-      this.goldenBeacon.intensity = 0;
+      this.goldenBeacon.intensity = this.reflectedBeacon.intensity = 0;
     }
 
     // 3. Central Brass Bumper Pin + Delicate Clockwork Halo

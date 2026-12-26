@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { Pass, FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
+import { FXAAPass } from 'three/examples/jsm/postprocessing/FXAAPass.js';
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 
@@ -66,7 +67,7 @@ class ParlorBokehPass extends Pass {
           float d = max(depth, 0.1);
           float f = max(uFocusDist, 0.4);
           // Only soften distant parlor backdrop behind the table so all balls & rails stay crisp!
-          float dist = max(0.0, d - (f + 1.15));
+          float dist = max(0.0, d - (f + (uFocusDist < 0.4 ? 0.37 : 1.15)));
           float coc = (dist / (d + 0.8)) * uAperture * 900.0;
           return clamp(coc, 0.0, uMaxBlur);
         }
@@ -156,7 +157,7 @@ class OpticalFilmPass extends Pass {
         uTime: { value: 0 },
         uExposure: { value: 1.06 },
         uVignette: { value: 0.28 },
-        uGrain: { value: 0.014 },
+        uGrain: { value: 0.005 },
         uSlowMoTint: { value: 0.0 },
       },
       vertexShader: /* glsl */ `
@@ -212,7 +213,8 @@ class OpticalFilmPass extends Pass {
           vec3 lumaW = vec3(0.2126, 0.7152, 0.0722);
           float luma = dot(val, lumaW);
           val = pow(max(val, vec3(0.0)), vec3(1.05));
-          val = mix(vec3(luma), val, 1.14);
+          val = mix(vec3(luma), val, 1.22);
+          val = (val - 0.31) * 1.115 + 0.31;
           return clamp(val, 0.0, 1.0);
         }
 
@@ -226,7 +228,8 @@ class OpticalFilmPass extends Pass {
           vec2 fromCenter = vUv - 0.5;
           float r2 = dot(fromCenter, fromCenter);
 
-          vec3 hdr = texture2D(tDiffuse, vUv).rgb * uExposure;
+          // Balance the warm pendants against the cool indirect window fill.
+          vec3 hdr = texture2D(tDiffuse, vUv).rgb * vec3(0.95, 1.0, 1.18) * uExposure;
           vec3 col = agxToneMapping(hdr);
 
           // Dramatic golden-edge slow-mo punch during epic bank/shatter chains
@@ -284,7 +287,8 @@ class SceneDepthRenderPass extends Pass {
 }
 
 export interface PostPipeline {
-  render: (time: number, dt: number, focusDistance: number, isOverhead: boolean, slowMoAmount: number) => void;
+  inspect: () => { width: number; height: number; samples: number; complete: boolean; mode: string };
+  render: (time: number, dt: number, focusDistance: number, isOverhead: boolean, slowMoAmount: number, title?: boolean) => void;
   setSize: (width: number, height: number, pixelRatio: number) => void;
   /** Compiles every material, hidden ones included, and draws one full frame, so play never waits for a shader. */
   warmUp: () => Promise<void>;
@@ -300,12 +304,25 @@ export function createPostPipeline(
   const w = Math.max(2, Math.floor(window.innerWidth * pixelRatio));
   const h = Math.max(2, Math.floor(window.innerHeight * pixelRatio));
 
-  const depthTexture = new THREE.DepthTexture(w, h);
+  // Adapt the rendering kit's attachment test to Three r186 and our composer.
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const hdr = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+  const colorFormat = hdr ? gl.RGBA16F : gl.RGBA8;
+  const colorType = hdr ? THREE.HalfFloatType : THREE.UnsignedByteType;
+  const samples = [colorFormat, gl.DEPTH_COMPONENT24].every(format =>
+    gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES).includes(4)) ? 4 : 0;
+  const limit = Math.min(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), gl.getParameter(gl.MAX_TEXTURE_SIZE));
+  const sampleScale = (width: number, height: number) =>
+    !samples && 2 * Math.max(width, height) <= limit ? 2 : 1;
+  let scale = sampleScale(w, h);
+  const depthTexture = new THREE.DepthTexture(w * scale, h * scale);
   depthTexture.type = THREE.UnsignedIntType;
   depthTexture.format = THREE.DepthFormat;
 
-  const sceneRT = new THREE.WebGLRenderTarget(w, h, {
-    type: THREE.HalfFloatType,
+  const sceneRT = new THREE.WebGLRenderTarget(w * scale, h * scale, {
+    samples,
+    resolveDepthBuffer: true,
+    type: colorType,
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
     depthBuffer: true,
@@ -313,7 +330,7 @@ export function createPostPipeline(
   });
 
   const composerRT = new THREE.WebGLRenderTarget(w, h, {
-    type: THREE.HalfFloatType,
+    type: colorType,
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
     depthBuffer: false,
@@ -326,19 +343,31 @@ export function createPostPipeline(
   const scenePass = new SceneDepthRenderPass(scene, camera, sceneRT);
   const bokehPass = new ParlorBokehPass(w, h, sceneRT, depthTexture, camera.near, camera.far);
   // Crisp selective HDR specular halation ONLY on hot lamp bulbs & crystal shatters — zero brass flare washout!
-  const bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.10, 0.30, 1.95);
-  const smaaPass = new SMAAPass();
+  // UnrealBloomPass allocates its own half-float buffers, independent of composerRT.
+  const bloomPass = hdr ? new UnrealBloomPass(new THREE.Vector2(w, h), 0.10, 0.30, 1.95) : null;
+  // Three r186 SMAA also allocates two half-float intermediate targets.
+  const edgePass = samples ? null : hdr ? new SMAAPass() : new FXAAPass();
+  const filterName = hdr ? 'SMAA' : 'FXAA';
   const filmPass = new OpticalFilmPass();
 
   composer.addPass(scenePass);
   composer.addPass(bokehPass);
-  composer.addPass(bloomPass);
-  composer.addPass(smaaPass);
+  if (bloomPass) composer.addPass(bloomPass);
+  if (edgePass) composer.addPass(edgePass);
   composer.addPass(filmPass);
 
   let smoothFocus = 2.4;
 
   return {
+    inspect() {
+      const previous = renderer.getRenderTarget();
+      renderer.setRenderTarget(sceneRT);
+      const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      const actual = gl.getParameter(gl.SAMPLES);
+      renderer.setRenderTarget(previous);
+      return { width: sceneRT.width, height: sceneRT.height, samples: actual, complete,
+        mode: samples ? 'MSAA' : scale > 1 ? 'SSAA + ' + filterName : filterName };
+    },
     async warmUp() {
       // Programs depend on the target they draw into, so compile for the one the game uses.
       renderer.setRenderTarget(sceneRT);
@@ -358,17 +387,21 @@ export function createPostPipeline(
         o.frustumCulled = culled;
       }
     },
-    render(time, dt, focusDistance, isOverhead, slowMoAmount) {
+    render(time, dt, focusDistance, isOverhead, slowMoAmount, title = false) {
       const alpha = 1 - Math.exp(-dt * 6.5);
       smoothFocus += (THREE.MathUtils.clamp(focusDistance, 0.8, 6.0) - smoothFocus) * alpha;
 
-      bokehPass.material.uniforms.uFocusDist.value = smoothFocus;
+      const optics = bokehPass.material.uniforms;
+      const pixelHeight = optics.uResolution.value.y;
+      optics.uAperture.value = (title ? 0.015 : 0.006) * pixelHeight / 900;
+      optics.uMaxBlur.value = (title ? 0.010 : 0.005) * pixelHeight;
+      optics.uFocusDist.value = title ? 0.25 : smoothFocus;
       bokehPass.material.uniforms.uEnabled.value = isOverhead ? 0.0 : 1.0;
       bokehPass.material.uniforms.uCameraNear.value = camera.near;
       bokehPass.material.uniforms.uCameraFar.value = camera.far;
 
       filmPass.material.uniforms.uTime.value = time;
-      filmPass.material.uniforms.uExposure.value = isOverhead ? 1.02 : 1.08;
+      filmPass.material.uniforms.uExposure.value = isOverhead ? 1.065 : 1.135;
       filmPass.material.uniforms.uSlowMoTint.value = slowMoAmount;
 
       composer.render();
@@ -377,20 +410,20 @@ export function createPostPipeline(
     setSize(width, height, pr) {
       const rw = Math.max(2, Math.floor(width * pr));
       const rh = Math.max(2, Math.floor(height * pr));
-      sceneRT.setSize(rw, rh);
+      scale = sampleScale(rw, rh);
+      sceneRT.setSize(rw * scale, rh * scale);
       composer.setPixelRatio(pr);
       composer.setSize(width, height);
       bokehPass.setSize(rw, rh);
-      bloomPass.setSize(rw, rh);
+      bloomPass?.setSize(rw, rh);
     },
 
     dispose() {
       bokehPass.dispose();
-      bloomPass.dispose();
-      smaaPass.dispose();
+      bloomPass?.dispose();
+      edgePass?.dispose();
       filmPass.dispose();
       sceneRT.dispose();
-      composerRT.dispose();
       composer.dispose();
     },
   };

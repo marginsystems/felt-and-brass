@@ -1,0 +1,71 @@
+{
+  "blender": "4.4.3",
+  "engine": "Cycles",
+  "maxBounces": 8,
+  "diffuseBounces": 4,
+  "diffuse": {
+    "origin": [
+      -1.26,
+      0.824,
+      -0.63
+    ],
+    "spacing": [
+      0.063,
+      0.03,
+      0.063
+    ],
+    "counts": [
+      41,
+      7,
+      21
+    ],
+    "samples": 144,
+    "format": "RGBA16F",
+    "faces": [
+      "+X",
+      "-X",
+      "+Y",
+      "-Y",
+      "+Z",
+      "-Z"
+    ]
+  },
+  "reflections": {
+    "origin": [
+      -1.2,
+      0.848575,
+      -0.56
+    ],
+    "spacing": [
+      0.6,
+      0.56
+    ],
+    "counts": [
+      5,
+      3
+    ],
+    "camera": [
+      1024,
+      512
+    ],
+    "tile": 512,
+    "columns": 4,
+    "samples": 64,
+    "format": "RGB9_E5",
+    "skyTint": [
+      0.1,
+      0.18,
+      0.39
+    ],
+    "skyYaw": 0
+  },
+  "sha256": {
+    "blender/bake_lightfield.py": "4d254b73f05b4c2e3ef1ac04b806b6753a06787263d6d4c1bfd49c98122a5365",
+    "blender/build_and_bake.py": "6a7e01139507b3398cce8a28a522e675b34a195992c5e54b8865dd33d81938a1",
+    "public/models/parlor.glb": "a45384bf828555a7fc9c06575be1c2268587c3ec03fe4f392a37a22138e73d9b",
+    "public/skies/parlor/cobblestone_street_night_4k.hdr": "74b6d68b472e4ce0f6c0bad0c8384ffea1fe003f2cd2db859a71354915cde32c",
+    "public/lightfield/diffuse.bin": "d17c8c873fba5aae8845eabb12c1a12bb40bd989eccaf6bc419db3d064494773",
+    "public/lightfield/reflections.bin": "aae16283e454626f6ae40828e16ba0c219f2bcf162ef6bc6930bc7b1a4330692",
+    "public/hdr/env_parlor.hdr": "eda55c562ed0bb7f13f48b3ea0944fdfcc96930ee6dc7b35d41fd704ecb80fb9"
+  }
+}

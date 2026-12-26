@@ -1,8 +1,10 @@
 import * as THREE from 'three';
+import { ChalkPath } from './chalk.ts';
 import { REMIX } from '../remix.config.ts';
-import { BALL_RADIUS, FELT_Y } from '../sim/constants.ts';
+import { BALL_RADIUS, FELT_Y, RAIL_TOP_Y, TABLE_HALF_D, TABLE_HALF_W, TIP_OFFSET } from '../sim/constants.ts';
 import type { AimPrediction } from '../sim/billiards-sim.ts';
 import { patchParlorBounceMaterial } from './parlor-bounce.ts';
+import { applyFinish, cueWood, fitCueWood, type Finishes } from './surfaces.ts';
 
 /**
  * Handcrafted 2-Piece Inlaid Maple & Ebony Billiard Cue Stick + Honest Chalk Aiming Overlay.
@@ -11,52 +13,29 @@ export class CueAndAimRig {
   readonly group = new THREE.Group();
   readonly cuePivot = new THREE.Group();
   readonly cueStick = new THREE.Group();
+  readonly setFinishes: (finishes: Finishes) => void;
 
-  private readonly cueLine: THREE.Line;
-  private readonly targetLine: THREE.Line;
+  private readonly cueLine = new ChalkPath(REMIX.look.aimLine, 1.85, 0.032);
+  private readonly targetLine = new ChalkPath(REMIX.look.targetLine, 2.25);
+  private readonly leaveLine = new ChalkPath(0x8bf6f9, 1.9, 0.018);
   private readonly ghostRing: THREE.Mesh;
   private readonly ghostSphere: THREE.Mesh;
   private readonly contactDot: THREE.Mesh;
 
   private strikeAnim: number = 0; // >0 while cue drives forward after release
-  private strikePeakPull: number = 0;
+  private followThrough = 0;
+  private strikeTip = new THREE.Vector3();
   private strikeAngle: number = 0;
   private strikeOrigin = new THREE.Vector3();
 
   constructor() {
-    this.buildCueStick();
+    this.setFinishes = this.buildCueStick();
     this.cuePivot.add(this.cueStick);
     this.group.add(this.cuePivot);
 
-    // 1. Primary chalk aiming polyline (dotted white-gold chalk line!)
-    const cueLineGeo = new THREE.BufferGeometry();
-    cueLineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(12), 3));
-    const cueLineMat = new THREE.LineDashedMaterial({
-      color: REMIX.look.aimLine,
-      dashSize: 0.032,
-      gapSize: 0.022,
-      transparent: true,
-      opacity: 0.84,
-      depthWrite: false,
-    });
-    this.cueLine = new THREE.Line(cueLineGeo, cueLineMat);
-    this.cueLine.frustumCulled = false;
-    this.group.add(this.cueLine);
+    this.group.add(this.cueLine, this.targetLine, this.leaveLine);
 
-    // 2. Target ball predicted deflection line (warm brass-gold)
-    const targetLineGeo = new THREE.BufferGeometry();
-    targetLineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
-    const targetLineMat = new THREE.LineBasicMaterial({
-      color: REMIX.look.targetLine,
-      transparent: true,
-      opacity: 0.90,
-      depthWrite: false,
-    });
-    this.targetLine = new THREE.Line(targetLineGeo, targetLineMat);
-    this.targetLine.frustumCulled = false;
-    this.group.add(this.targetLine);
-
-    // 3. Crisp ghost ball contact ring resting flat on felt + subtle translucent ghost sphere
+    // Crisp ghost ball contact ring resting flat on felt + subtle translucent ghost sphere
     const ringGeo = new THREE.RingGeometry(BALL_RADIUS * 0.86, BALL_RADIUS * 1.06, 36);
     ringGeo.rotateX(-Math.PI / 2);
     const ringMat = new THREE.MeshBasicMaterial({
@@ -90,7 +69,7 @@ export class CueAndAimRig {
     this.group.add(this.contactDot);
   }
 
-  private buildCueStick(): void {
+  private buildCueStick(): (finishes: Finishes) => void {
     // Cue extends along -X from tip at x=0 backward to butt at x=-1.48m!
     // Built with cylinders rotated around Z by +PI/2 so local +Y aligns with -X.
     const matMaple = new THREE.MeshPhysicalMaterial({
@@ -104,12 +83,12 @@ export class CueAndAimRig {
     const matEbony = new THREE.MeshPhysicalMaterial({
       color: REMIX.look.cueHandle,
       roughness: 0.18,
-      metalness: 0.02,
+      metalness: 0,
       clearcoat: 0.85,
       clearcoatRoughness: 0.08,
       envMapIntensity: 1.25,
     });
-    const matLinen = new THREE.MeshStandardMaterial({
+    const matGrip = new THREE.MeshStandardMaterial({
       color: 0x2c251f,
       roughness: 0.78,
       metalness: 0.0,
@@ -129,13 +108,15 @@ export class CueAndAimRig {
       roughness: 0.92,
     });
 
-    for (const segMat of [matMaple, matEbony, matLinen, matBrass, matFerrule, matChalkTip]) {
+    cueWood(matMaple);
+    cueWood(matEbony);
+    for (const segMat of [matMaple, matEbony, matGrip, matBrass, matFerrule, matChalkTip]) {
       patchParlorBounceMaterial(segMat);
     }
 
     const addSeg = (xStart: number, xEnd: number, rStart: number, rEnd: number, mat: THREE.Material) => {
       const len = Math.abs(xEnd - xStart);
-      const geo = new THREE.CylinderGeometry(rStart, rEnd, len, 18);
+      const geo = new THREE.CylinderGeometry(rStart, rEnd, len, 36);
       geo.rotateZ(-Math.PI / 2); // top (+Y) points to +X (tip), bottom (-Y) points to -X (butt)
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.x = (xStart + xEnd) * 0.5;
@@ -144,27 +125,56 @@ export class CueAndAimRig {
       this.cueStick.add(mesh);
     };
 
-    // Tip -> Ferrule -> Tapered Maple Shaft -> Brass Joint -> Forearm Ebony -> Linen Grip -> Butt Sleeve -> Brass Bumper
+    // Tip -> Ferrule -> Tapered Maple Shaft -> Brass Joint -> Forearm Ebony -> Leather Grip -> Butt Sleeve -> Brass Bumper
     addSeg( 0.000, -0.008, 0.0056, 0.0062, matChalkTip);
     addSeg(-0.008, -0.028, 0.0062, 0.0065, matFerrule);
     addSeg(-0.028, -0.740, 0.0065, 0.0108, matMaple);
     addSeg(-0.740, -0.768, 0.0109, 0.0112, matBrass);
     addSeg(-0.768, -0.960, 0.0112, 0.0128, matEbony);
     addSeg(-0.960, -0.972, 0.0129, 0.0130, matBrass);
-    addSeg(-0.972, -1.240, 0.0130, 0.0148, matLinen);
+    addSeg(-0.972, -1.240, 0.0130, 0.0148, matGrip);
     addSeg(-1.240, -1.252, 0.0149, 0.0150, matBrass);
     addSeg(-1.252, -1.460, 0.0150, 0.0162, matEbony);
     addSeg(-1.460, -1.482, 0.0160, 0.0145, matBrass);
 
-    // Subtle 4.6 deg natural elevation tilt so butt clears mahogany rails gracefully!
-    this.cueStick.rotation.z = -0.082;
+    return (finishes) => {
+      fitCueWood(matMaple, finishes.wood, 0.054, 0.712);
+      fitCueWood(matEbony, finishes.wood, 0.083, 0.20);
+      applyFinish(matGrip, finishes.hide, 0.6);
+      applyFinish(matBrass, finishes.brass, 0.32);
+      applyFinish(matFerrule, finishes.polish, 0.18);
+      applyFinish(matChalkTip, finishes.hide, 0.76);
+    };
   }
 
-  triggerStrike(cueX: number, cueZ: number, angle: number, power: number): void {
-    this.strikeAnim = 1.0;
-    this.strikePeakPull = 0.055 + power * 0.30;
+  /** Tip offset is the same fraction of the ball used by the contact solver.
+   * Pull back along the cue axis, elevating the butt close to the rail. */
+  private lineUp(x: number, z: number, angle: number, top: number, side: number, back: number): void {
+    const dy = top * BALL_RADIUS * TIP_OFFSET, dz = side * BALL_RADIUS * TIP_OFFSET;
+    const contact = Math.sqrt(Math.max(0, BALL_RADIUS ** 2 - dy ** 2 - dz ** 2));
+    const vx = -Math.cos(angle), vz = -Math.sin(angle);
+    const rail = Math.min(
+      (TABLE_HALF_W - Math.sign(vx) * x) / Math.max(Math.abs(vx), 1e-6),
+      (TABLE_HALF_D - Math.sign(vz) * z) / Math.max(Math.abs(vz), 1e-6),
+    );
+    const rise = RAIL_TOP_Y + 0.011 - (FELT_Y + BALL_RADIUS + dy);
+    const slope = THREE.MathUtils.clamp(rise / Math.max(0.036, rail - contact), 0.055, 0.52);
+    this.cueStick.rotation.z = -Math.atan(slope);
+    this.cueStick.position.set(-contact - back, dy + back * slope, dz);
+  }
+
+  triggerStrike(cueX: number, cueZ: number, angle: number, power: number, top: number, side: number): void {
+    this.strikeAnim = 1;
     this.strikeAngle = angle;
     this.strikeOrigin.set(cueX, FELT_Y + BALL_RADIUS, cueZ);
+    this.lineUp(cueX, cueZ, angle, top, side, 0);
+    this.strikeTip.copy(this.cueStick.position);
+    this.followThrough = 0.014 + power * 0.077;
+  }
+
+  reset(): void {
+    this.strikeAnim = 0;
+    this.cuePivot.visible = false;
   }
 
   update(
@@ -184,31 +194,27 @@ export class CueAndAimRig {
       this.cuePivot.visible = true;
       this.cuePivot.position.copy(this.strikeOrigin);
       this.cuePivot.rotation.y = -this.strikeAngle;
-      // Fast snap forward past contact point (0.14s), then gently fade/retract
+      // Contact coincides with the simulation impulse. Keep the chosen tip
+      // offset through contact, decelerate, then lift the shaft on recovery.
       const t = 1 - this.strikeAnim;
-      const offset = t < 0.25
-        ? THREE.MathUtils.lerp(-this.strikePeakPull - BALL_RADIUS - 0.018, 0.032, t / 0.25)
-        : THREE.MathUtils.lerp(0.032, -0.02, (t - 0.25) / 0.75);
-      this.cueStick.position.set(offset, 0.0, 0.0);
+      const travel = this.followThrough * (1 - (1 - Math.min(1, t * 3)) ** 2);
+      const lift = Math.max(0, t - 0.33);
+      this.cueStick.position.copy(this.strikeTip);
+      this.cueStick.position.x += travel - lift * lift * 0.28;
+      this.cueStick.position.y += lift * 0.035;
     } else if (visibleAim) {
       this.cuePivot.visible = true;
       this.cuePivot.position.set(cueX, FELT_Y + BALL_RADIUS, cueZ);
       this.cuePivot.rotation.y = -aimAngle;
 
-      // Subtle breathing idle + crisp linear pull-back with shot power + visible English tip offset!
-      const pullDist = BALL_RADIUS + 0.022 + pullPower * 0.32;
-      this.cueStick.position.set(
-        -pullDist,
-        topSpin * BALL_RADIUS * 0.44,
-        sideSpin * BALL_RADIUS * 0.44,
-      );
+      this.lineUp(cueX, cueZ, aimAngle, topSpin, sideSpin, 0.018 + pullPower * 0.26);
     } else {
       this.cuePivot.visible = false;
     }
 
     // Update honest predictive chalk aiming lines & ghost ball
     if (!visibleAim || !prediction || prediction.cuePath.length < 2) {
-      this.cueLine.visible = false;
+      this.cueLine.visible = this.leaveLine.visible = false;
       this.targetLine.visible = false;
       this.ghostRing.visible = false;
       this.ghostSphere.visible = false;
@@ -217,17 +223,9 @@ export class CueAndAimRig {
     }
 
     const lineY = FELT_Y + 0.0022;
-    const pts = prediction.cuePath;
-    const arr = new Float32Array(pts.length * 3);
-    for (let i = 0; i < pts.length; i++) {
-      arr[i * 3 + 0] = pts[i].x;
-      arr[i * 3 + 1] = lineY;
-      arr[i * 3 + 2] = pts[i].z;
-    }
-    this.cueLine.geometry.setAttribute('position', new THREE.BufferAttribute(arr, 3));
-    this.cueLine.geometry.setDrawRange(0, pts.length);
-    this.cueLine.computeLineDistances();
-    this.cueLine.visible = true;
+    this.cueLine.trace(prediction.cuePath);
+    this.targetLine.trace(prediction.targetPath);
+    this.leaveLine.trace(prediction.leavePath);
 
     if (prediction.ghostPos) {
       this.ghostRing.visible = true;
@@ -240,21 +238,6 @@ export class CueAndAimRig {
       this.ghostRing.visible = false;
       this.ghostSphere.visible = false;
       this.contactDot.visible = false;
-    }
-
-    if (prediction.targetPath && prediction.targetPath.length >= 2) {
-      const tp = prediction.targetPath;
-      const tArr = new Float32Array(tp.length * 3);
-      for (let i = 0; i < tp.length; i++) {
-        tArr[i * 3 + 0] = tp[i].x;
-        tArr[i * 3 + 1] = lineY + 0.0008;
-        tArr[i * 3 + 2] = tp[i].z;
-      }
-      this.targetLine.geometry.setAttribute('position', new THREE.BufferAttribute(tArr, 3));
-      this.targetLine.geometry.setDrawRange(0, tp.length);
-      this.targetLine.visible = true;
-    } else {
-      this.targetLine.visible = false;
     }
   }
 }

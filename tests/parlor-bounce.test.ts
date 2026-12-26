@@ -251,6 +251,7 @@ test('patched dynamic and lightmapped parlor materials stay within 16 WebGL2 fra
     ]) {
       if (slot) count += 1;
     }
+    if (mat instanceof THREE.MeshPhysicalMaterial && mat.clearcoatRoughnessMap) count++;
     return count;
   };
 
@@ -260,6 +261,9 @@ test('patched dynamic and lightmapped parlor materials stay within 16 WebGL2 fra
       name: 'Ball_Obsidian',
       map: tex(),
       emissiveMap: tex(),
+      normalMap: tex(),
+      roughnessMap: tex(),
+      clearcoatRoughnessMap: tex(),
       clearcoat: 0.9,
     }),
   );
@@ -285,7 +289,9 @@ test('patched dynamic and lightmapped parlor materials stay within 16 WebGL2 fra
     mat.onBeforeCompile(shader as THREE.WebGLProgramParametersWithUniforms, {} as THREE.WebGLRenderer);
     const customSamplers = countCustomSamplers(shader.fragmentShader);
     const totalSamplers = countStandardBuiltins(mat) + customSamplers.length;
-    assert.equal(customSamplers.length, 4, `${mat.name} should add exactly 4 bounce samplers`);
+    const expected = mat === obsidianBall ? 6 : 4;
+    assert.equal(customSamplers.length, expected,
+      `${mat.name} requires ${expected} custom samplers, found ${customSamplers.join(', ')}`);
     assert.ok(
       totalSamplers <= 16,
       `${mat.name} exceeded 16 WebGL2 fragment texture units (${totalSamplers}): ${customSamplers.join(', ')}`,

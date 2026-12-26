@@ -23,39 +23,40 @@
           <div class="loading-bar-frame">
             <div id="loading-bar-fill" class="loading-bar-fill"></div>
           </div>
-          <div id="loading-status" class="loading-status">Illuminating parlor lamps…</div>
+          <div id="loading-status" class="loading-status" role="status">Opening the parlor…</div>
+          <p id="loading-tip">New to the table? Try Straight in at Shot school.</p>
+          <button id="btn-reload" class="brass-btn secondary hidden" type="button">Reload table</button>
         </div>
       </div>
 
       <!-- Title Overlay (transparent over live animated Cycles parlor beauty orbit) -->
       <div id="title-overlay" class="overlay-screen hidden">
         <div class="title-card">
-          <div class="brass-corner tl"></div>
-          <div class="brass-corner tr"></div>
-          <div class="brass-corner bl"></div>
-          <div class="brass-corner br"></div>
-          <div class="title-eyebrow">A VELVET-PARLOR BILLIARDS ROGUELIKE</div>
-          <h1 class="title-logo">FELT <span class="amp">&amp;</span> BRASS</h1>
-          <p class="title-tagline">
-            Bank for multipliers. Shatter crystal racks. Collect brass relics across eight parlors.
-          </p>
-          <div class="title-actions">
-            <button id="btn-play-run" class="brass-btn primary" type="button">
-              <span class="btn-label">PLAY PARLOR RUN</span>
-              <span id="best-run-label" class="btn-sub">8 Antes · Endless</span>
-            </button>
-            <button id="btn-play-daily" class="brass-btn secondary" type="button">
-              <span class="btn-label">DAILY PARLOR</span>
-              <span id="daily-seed-label" class="btn-sub">Seed #0000</span>
-            </button>
+          <div class="club-mark" aria-hidden="true">
+            <svg viewBox="0 0 108 58" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round">
+              <path d="m26 42 24-35q4-6 8 0l24 35q3 5-4 5H30q-7 0-4-5Z"/>
+              <circle cx="54" cy="22" r="7" fill="currentColor"/>
+              <circle cx="46" cy="35.5" r="7"/><circle cx="62" cy="35.5" r="7"/>
+              <path d="M37 17 16 5M71 17 92 5M81 34l22 14M27 34 5 48" stroke-width="2.6"/>
+              <path d="m16 19 3 5 5 2-5 2-3 5-2-5-5-2 5-2Zm76 0 3 5 5 2-5 2-3 5-2-5-5-2 5-2Z" fill="currentColor" stroke="none"/>
+            </svg>
           </div>
-          <div class="title-controls-strip">
-            <span class="for-keys"><strong>Click a ball / A·D</strong> Aim</span>
-            <span class="for-keys"><strong>Drag down / Space</strong> Shoot</span>
-            <span class="for-keys"><strong>W·S·Q·E</strong> Spin</span>
-            <span class="for-keys"><strong>V / Tab</strong> From above</span>
-            <span class="for-touch"><strong>Tap a ball</strong> Aim</span>
-            <span class="for-touch"><strong>Pull down, let go</strong> Shoot</span>
+          <div class="title-eyebrow">The Velvet Parlor</div>
+          <h1 class="title-logo">Felt <span class="amp">&amp;</span> Brass</h1>
+          <p class="title-tagline">Bank shots, break crystal and collect relics across eight racks.</p>
+          <div class="title-actions">
+            <button id="btn-play-run" class="mode-choice primary" type="button">
+              <svg viewBox="0 0 28 28" aria-hidden="true"><path d="m9 5 14 9-14 9Z" fill="currentColor"/></svg>
+              <span>Parlor run<small id="best-run-label">8 racks + endless</small></span>
+            </button>
+            <button id="btn-practice" class="mode-choice" type="button">
+              <svg viewBox="0 0 28 28" aria-hidden="true"><circle cx="14" cy="14" r="10"/><circle cx="14" cy="14" r="5"/><path d="M14 1v6m0 14v6M1 14h6m14 0h6"/></svg>
+              <span>Shot school<small id="school-progress">7 drills + Beat the ghost</small></span>
+            </button>
+            <button id="btn-play-daily" class="mode-choice" type="button">
+              <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="4" y="6" width="20" height="18" rx="2"/><path d="M9 3v6m10-6v6M4 12h20m-15 6 3 3 6-6"/></svg>
+              <span>Daily parlor<small id="daily-seed-label"></small></span>
+            </button>
           </div>
           <a id="maker" class="maker" href="https://mergestorm.ai/?utm_source=felt-and-brass&amp;utm_medium=game&amp;utm_campaign=built-by" target="_blank" rel="noopener">Built by <b>Mergestorm</b></a>
         </div>
@@ -63,6 +64,39 @@
 
       <!-- Active Gameplay Parlor HUD -->
       <div id="hud" class="hud hidden">
+        <section id="match" aria-label="Beat the ghost">
+          <div class="lesson-heading">Race to 3</div>
+          <h2 id="match-score"></h2>
+          <div id="match-goal" aria-live="polite"></div>
+          <div id="match-rule"></div>
+          <div class="lesson-actions">
+            <button id="match-action" type="button">Set cue ball</button>
+            <button id="match-exit" type="button">Exit</button>
+          </div>
+        </section>
+        <section id="lesson" aria-label="Shot school">
+          <div class="lesson-heading">
+            <button id="btn-lessons" type="button" title="Choose a drill">Shot school</button>
+            <span id="lesson-number"></span>
+          </div>
+          <div id="instruction" aria-live="polite">
+            <h2 id="lesson-name"></h2>
+            <div id="lesson-goal"></div>
+            <div id="lesson-tip"></div>
+            <div id="lesson-guide"></div>
+          </div>
+          <div class="lesson-actions">
+            <button id="btn-hint" type="button">Hint</button>
+            <button id="btn-review" type="button" class="hidden">Slow-mo</button>
+            <button id="btn-retry" type="button">Reset</button>
+            <button id="btn-next" type="button">Next →</button>
+          </div>
+        </section>
+        <div id="fine-aim">
+          <button id="nudge-left" aria-label="Aim a little left" type="button">‹</button>
+          <div id="fine-label">Fine aim</div>
+          <button id="nudge-right" aria-label="Aim a little right" type="button">›</button>
+        </div>
         <!-- Top-Left: Ante & Score Ledger Plaque -->
         <div class="plaque plaque-score">
           <div class="plaque-header">
@@ -120,6 +154,7 @@
             <div class="power-rail">
               <div id="hud-power-fill" class="power-fill"></div>
               <div class="power-ticks"></div>
+              <div id="power-mark"></div>
             </div>
             <div id="hud-status-hint" class="status-hint">Click a ball or drag sideways to aim</div>
           </div>
@@ -135,14 +170,15 @@
         <!-- Bottom-Right: Interactive Cue-Ball English / Spin Widget -->
         <div class="plaque plaque-spin">
           <div class="spin-header">
-            <span class="micro-label">ENGLISH SPIN</span>
+            <span class="micro-label">TIP POSITION</span>
             <button id="btn-spin-reset" class="spin-reset-btn" type="button" title="Center Strike (C)">CENTER</button>
           </div>
           <div class="spin-body">
-            <div id="spin-ball-pad" class="spin-ball-pad" role="slider" aria-label="Cue ball strike point">
+            <div id="spin-ball-pad" class="spin-ball-pad" role="group" aria-label="Cue ball strike point" aria-keyshortcuts="W S Q E C">
               <div class="spin-crosshair-h"></div>
               <div class="spin-crosshair-v"></div>
               <div class="spin-safe-ring"></div>
+              <div id="tip-mark"></div>
               <div id="spin-tip-dot" class="spin-tip-dot"></div>
             </div>
             <div class="spin-readout">
@@ -154,8 +190,22 @@
         </div>
       </div>
 
+      <div id="school-overlay" role="dialog" aria-modal="true" aria-label="Shot school" class="overlay-screen hidden">
+        <div class="modal-card syllabus">
+          <div class="title-eyebrow">Practice table</div>
+          <h2 class="draft-title">Shot school</h2>
+          <p class="draft-subtitle">Pick a drill. Replay any shot without spending a turn.</p>
+          <div id="drills"></div>
+          <button class="mode-choice" id="btn-ghost" type="button">
+            <svg viewBox="0 0 28 28" aria-hidden="true"><path d="M5 24V12a9 9 0 1 1 18 0v12l-4-3-5 3-5-3Z"/><circle cx="11" cy="12" r="1"/><circle cx="17" cy="12" r="1"/></svg>
+            <span>Beat the ghost<small>Three-ball rotation · Race to 3</small></span>
+          </button>
+          <button id="btn-school-back" class="brass-btn subtle" type="button">Back</button>
+        </div>
+      </div>
+
       <!-- Between-Rack Brass Relic Draft Overlay -->
-      <div id="relic-overlay" class="overlay-screen hidden">
+      <div id="relic-overlay" role="dialog" aria-modal="true" aria-label="Choose a brass relic" class="overlay-screen hidden">
         <div class="draft-panel">
           <div class="brass-corner tl"></div>
           <div class="brass-corner tr"></div>
@@ -174,7 +224,7 @@
       </div>
 
       <!-- Pause Overlay -->
-      <div id="pause-overlay" class="overlay-screen hidden">
+      <div id="pause-overlay" role="dialog" aria-modal="true" aria-label="Intermission" class="overlay-screen hidden">
         <div class="modal-card">
           <div class="brass-corner tl"></div>
           <div class="brass-corner tr"></div>
@@ -182,12 +232,13 @@
           <div class="brass-corner br"></div>
           <div class="title-eyebrow">PARLOR PAUSED</div>
           <h2 class="draft-title">INTERMISSION</h2>
+          <div class="lines-key"><span>White · aim</span><span>Gold · object ball</span><span>Blue · cue ball after impact</span></div>
           <div class="controls-grid">
             <div class="for-keys"><strong>Aim</strong><span>Click a ball, drag sideways, or A·D (Shift = fine)</span></div>
             <div class="for-keys"><strong>Shoot</strong><span>Drag down and let go, or hold Space</span></div>
             <div class="for-keys"><strong>Cancel Stroke</strong><span>Right-click or Esc</span></div>
             <div class="for-keys"><strong>English Spin</strong><span>Click the cue ball pad, or W·S / Q·E</span></div>
-            <div class="for-keys"><strong>Camera View</strong><span>V or Tab</span></div>
+            <div class="for-keys"><strong>Camera View</strong><span>V, or Tab in a run</span></div>
             <div class="for-keys"><strong>Shortcuts</strong><span>R Restart · M Mute · P Pause</span></div>
             <div class="for-touch"><strong>Aim</strong><span>Tap a ball, or drag sideways</span></div>
             <div class="for-touch"><strong>Shoot</strong><span>Pull down and let go</span></div>
@@ -203,7 +254,7 @@
       </div>
 
       <!-- Victory / Game Over Ledger Overlay -->
-      <div id="end-overlay" class="overlay-screen hidden">
+      <div id="end-overlay" role="dialog" aria-modal="true" aria-label="Run summary" class="overlay-screen hidden">
         <div class="modal-card">
           <div class="brass-corner tl"></div>
           <div class="brass-corner tr"></div>

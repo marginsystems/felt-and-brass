@@ -1,0 +1,9 @@
+{
+  "width": 768,
+  "height": 1024,
+  "revision": "186",
+  "native": true,
+  "format": "RGBA16F-LE",
+  "sourceSha256": "eda55c562ed0bb7f13f48b3ea0944fdfcc96930ee6dc7b35d41fd704ecb80fb9",
+  "atlasSha256": "dd0f37b4c4c0f7b79133b1bc968691e6f4925793abc4bd8fefa54bbbe7e1afe7"
+}

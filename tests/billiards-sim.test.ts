@@ -5,6 +5,7 @@ import { BilliardsSim } from '../src/sim/billiards-sim.ts';
 import {
   BALL_RADIUS,
   POCKETS,
+  RESTITUTION_RAIL,
   TABLE_HALF_D,
   TABLE_HALF_W,
 } from '../src/sim/constants.ts';
@@ -81,7 +82,6 @@ test('cushion reflection and Ricochet Chalk bank multiplier math', () => {
   const target = sim.balls[1];
   target.kind = 'solid';
   target.baseChips = 100;
-  // Place target close to bottom rail, angle it so it banks off bottom rail toward top-right pocket
   for (let i = 2; i < sim.balls.length; i++) {
     sim.balls[i].potted = true;
   }
@@ -96,7 +96,7 @@ test('cushion reflection and Ricochet Chalk bank multiplier math', () => {
   const railHits = evs.filter((e) => e.type === 'rail_hit');
   assert.ok(railHits.length >= 1, 'Expected at least 1 cushion rebound');
 
-  // Now simulate a banked target ball pot by giving it 1 rail bounce heading cleanly into top-right pocket!
+  // Start fresh for the one-cushion bank into the top side pocket.
   const sim2 = new BilliardsSim(0x4445);
   sim2.addRelic('ricochet_chalk');
   const cue2 = sim2.getCueBall();
@@ -105,22 +105,28 @@ test('cushion reflection and Ricochet Chalk bank multiplier math', () => {
   t2.baseChips = 100;
   for (let i = 2; i < sim2.balls.length; i++) sim2.balls[i].potted = true;
 
-  // Bank target off bottom rail (+Z) at x=0.22 (cleanly past side_b jaw gap 0.072) into side_t (0, -0.658)
+  // Bank the target off the bottom rail (+Z), past the side_b jaw and into side_t.
   const railZ = TABLE_HALF_D - BALL_RADIUS;
   const sideT = POCKETS.find((p) => p.id === 'side_t')!;
   t2.x = 0.25;
   t2.z = 0.32;
   const dzIn = railZ - t2.z;
   const dzOut = railZ - sideT.z;
-  const fracIn = dzIn / (dzIn + dzOut / 0.81);
-  const hitX = t2.x + (sideT.x - t2.x) * fracIn; // ~0.21 -> cleanly hits cushion, rebounds into side_t!
+  // A straight hit with no side spin lets the cushion grip at this shallow
+  // tangent speed. The sphere retains 1 − 1/3.5 = 5/7 of the tangent velocity.
+  const fracIn = dzIn / (dzIn + dzOut * (5 / 7) / RESTITUTION_RAIL);
+  const hitX = t2.x + (sideT.x - t2.x) * fracIn;
   const bdx = hitX - t2.x;
   const bdz = railZ - t2.z;
   const blen = Math.hypot(bdx, bdz);
   cue2.x = t2.x - (bdx / blen) * 0.22;
   cue2.z = t2.z - (bdz / blen) * 0.22;
 
-  sim2.strike({ angle: Math.atan2(bdz, bdx), power: 0.72, topSpin: 0, sideSpin: 0 });
+  const angle = Math.atan2(bdz, bdx);
+  const guide = sim2.predictShot(angle, 0.72, 0, 0, true);
+  assert.equal(guide.targetPocketId, sideT.id);
+  assert.ok(guide.targetPath?.some(p => Math.abs(p.z - railZ) < 1e-8));
+  sim2.strike({ angle, power: 0.72, topSpin: 0, sideSpin: 0 });
   const evs2 = runUntilSettled(sim2);
   const pot2 = evs2.find((e) => e.type === 'pocket_pot' && e.ballId === t2.id);
   assert.ok(pot2 && pot2.type === 'pocket_pot', 'Expected banked target to pot');

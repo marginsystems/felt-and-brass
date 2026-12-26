@@ -7,28 +7,27 @@ import {
   GLASS_SHATTER_SPEED,
   JAW_GAP_CORNER,
   JAW_GAP_SIDE,
-  JAW_KNUCKLE_R,
-  JAW_KNUCKLES,
   MAGNET_ACCEL,
   MAGNET_RANGE,
   MAX_SHOT_SPEED,
   MIN_SHOT_SPEED,
   MU_ROLL,
   MU_SLIDE,
-  MU_SPIN_Y,
   POCKETS,
   RACK_FOOT_SPOT,
-  RESTITUTION_BALL,
   RESTITUTION_BUMPER,
-  RESTITUTION_RAIL,
   SHARD_RADIUS,
+  SPIN_DECEL,
   STOP_SPEED_EPS,
   SUBSTEP_DT,
   TABLE_HALF_D,
   TABLE_HALF_W,
+  TIP_OFFSET,
   type PocketDef,
 } from './constants.ts';
 import { SeededRng } from './prng.ts';
+import { impact, nextContact, separateOverlaps } from './contact.ts';
+import { ShotGuide } from './guide.ts';
 import {
   LAST_ANTE,
   RELICS,
@@ -37,6 +36,11 @@ import {
   type RackFormation,
   type RelicId,
 } from './relics.ts';
+
+const LIP_WIDTH = 0.042;
+const POCKET_REACH = Math.max(...POCKETS.map(p =>
+  Math.abs(Math.abs(p.z) - TABLE_HALF_D) + p.radius * Math.max(1, REMIX.relicPower.pocketScale) + LIP_WIDTH,
+));
 
 export type BallKind =
   | 'cue'
@@ -97,6 +101,8 @@ export interface AimPrediction {
   cuePath: Vec2[];
   ghostPos: Vec2 | null;
   targetPath: Vec2[] | null;
+  leavePath: Vec2[] | null;
+  targetPocketId: string | null;
   hitKind: 'ball' | 'rail' | 'bumper' | 'pocket' | 'none';
   hitBallId: number | null;
   hitPocketId: string | null;
@@ -194,6 +200,9 @@ export class BilliardsSim {
   private accumulator: number = 0;
   private shotElapsed: number = 0;
   private pendingEvents: SimEvent[] = [];
+  private lastImpact = new Map<string, number>();
+  private guide: ShotGuide | null = null;
+  private preview: { key: string; prediction: AimPrediction } | null = null;
 
   constructor(seed: number = 0x1898f317, isDaily: boolean = false) {
     this.seed = seed >>> 0;
@@ -330,17 +339,11 @@ export class BilliardsSim {
     assignSpecial('magnet', spec.magnetCount + extraMagnet);
     assignSpecial('obsidian', spec.obsidianCount);
 
-    let stdNum = 1;
+    // Even formation slots are solids and odd slots are stripes. Special
+    // balls keep their slot's number except for the dedicated black eight.
     for (let i = 0; i < totalObjectBalls; i++) {
       const kind = kinds[i];
-      let num: number;
-      if (kind === 'iron8') {
-        num = 8;
-      } else {
-        if (stdNum === 8) stdNum++;
-        num = stdNum++;
-        if (num > 15) num = ((num - 1) % 7) + 1;
-      }
+      const num = kind === 'iron8' ? 8 : (i % 2 ? 9 : 1) + Math.floor(i / 2);
       const spot = spots[i];
       out.push(this.createBall(i + 1, num, kind, spot.x, spot.z));
     }
@@ -508,11 +511,15 @@ export class BilliardsSim {
     if (cue.potted) this.respotCueBall();
 
     const p = Math.max(0.05, Math.min(1.0, input.power));
-    const topSpin = Math.max(-1.0, Math.min(1.0, input.topSpin));
-    const sideSpin = Math.max(-1.0, Math.min(1.0, input.sideSpin));
-
-    const dx = Math.cos(input.angle);
-    const dz = Math.sin(input.angle);
+    const length = Math.max(1, Math.hypot(input.sideSpin, input.topSpin));
+    const topSpin = input.topSpin / length;
+    const sideSpin = input.sideSpin / length;
+    // Natural pivot length model for a level cue. Strike the right side and
+    // the white starts to the left of the shaft. The guide uses this impulse too.
+    const offset = sideSpin * cue.radius * TIP_OFFSET;
+    const launch = input.angle - Math.atan(offset / REMIX.shot.pivotLength);
+    const dx = Math.cos(launch);
+    const dz = Math.sin(launch);
     const speed = MIN_SHOT_SPEED + (MAX_SHOT_SPEED - MIN_SHOT_SPEED) * Math.pow(p, 1.22);
 
     this.shotIndexInRack += 1;
@@ -523,14 +530,12 @@ export class BilliardsSim {
     cue.vx = dx * speed;
     cue.vz = dz * speed;
 
-    // Authentic cue-ball spin initialization:
-    // Center hit (topSpin=0) starts as a true stun strike (wx=0, wz=0) so short/medium shots stop cleanly
-    // while cloth sliding friction naturally transitions long shots into pure rolling.
-    // Positive topSpin drives follow; negative topSpin drives reverse backspin draw!
-    const spinFactor = topSpin * REMIX.shot.topSpin;
+    // The pad spans 44% of the radius. At center the ball slides until the cloth
+    // develops natural roll. A distant stop shot therefore needs some low tip.
+    const spinFactor = topSpin * TIP_OFFSET * REMIX.shot.topSpin;
     cue.wx = (cue.vz / cue.radius) * spinFactor;
     cue.wz = (-cue.vx / cue.radius) * spinFactor;
-    cue.wy = sideSpin * REMIX.shot.sideSpin * Math.pow(p, 0.85);
+    cue.wy = sideSpin * REMIX.shot.sideSpin * (speed / MAX_SHOT_SPEED);
 
     // Reset per-shot tracking
     this.shotChips = 0;
@@ -541,6 +546,7 @@ export class BilliardsSim {
     this.vampiricRefundedThisShot = false;
     this.shotElapsed = 0;
     this.accumulator = 0;
+    this.lastImpact.clear();
     this.drawTrail = [];
     this.drawTrailLength = 0;
     this.recordingDrawTrail = this.hasRelic('velvet_draw') && topSpin <= -0.25;
@@ -558,6 +564,13 @@ export class BilliardsSim {
     this.phase = 'shooting';
     this.emit({ type: 'cue_strike', x: cue.x, z: cue.z, power: p, heavyBreak: isHeavyBreak });
     return true;
+  }
+
+  /** Only the school keeps a full record. Sample the live tick positions,
+   * including contacts, before scratch recovery can move the cue ball. */
+  recordStroke(): AimPrediction {
+    this.guide = new ShotGuide(this.getCueBall(), false, true, true);
+    return this.guide.result;
   }
 
   /** Advance the simulation deterministically by `dt` seconds (using fixed 240Hz substeps). */
@@ -578,63 +591,55 @@ export class BilliardsSim {
     this.accumulator += clampedDt;
     while (this.accumulator >= SUBSTEP_DT) {
       this.substep(SUBSTEP_DT);
+      this.guide?.sample(false);
       this.accumulator -= SUBSTEP_DT;
-      this.shotElapsed += SUBSTEP_DT;
-    }
-
-    if (this.areAllBallsAtRest() && this.shotElapsed > 0.08) {
-      this.settleShot();
+      // Decide at a fixed tick boundary even if a render frame contains many ticks.
+      if (this.shotElapsed > 0.08 && this.areAllBallsAtRest()) {
+        this.guide?.sample(true);
+        this.guide = null;
+        this.settleShot();
+        break;
+      }
     }
   }
 
   private substep(dt: number): void {
-    const active = this.balls.filter((b) => !b.potted && !b.shattered);
-
-    // 1. Update crystal shard lifetimes & remove expired shards
-    for (const b of active) {
-      if (b.kind === 'shard') {
+    this.shotElapsed += dt;
+    for (const b of this.balls) {
+      if (b.kind === 'shard' && !b.potted && !b.shattered) {
         b.lifeRemaining -= dt;
-        if (b.lifeRemaining <= 0) {
-          b.shattered = true;
-        }
+        if (b.lifeRemaining <= 0) b.shattered = true;
       }
     }
-
     const live = this.balls.filter((b) => !b.potted && !b.shattered);
-
-    // 2. Magnet Ball attractive curve force on nearby rolling balls
-    const magnets = live.filter((b) => b.kind === 'magnet');
-    if (magnets.length > 0) {
-      for (const mag of magnets) {
-        for (const other of live) {
-          if (other.id === mag.id || other.kind === 'shard') continue;
-          const dx = mag.x - other.x;
-          const dz = mag.z - other.z;
-          const dist = Math.hypot(dx, dz);
-          const minSep = mag.radius + other.radius + 0.002;
-          if (dist > minSep && dist < MAGNET_RANGE) {
-            const otherSpeed = Math.hypot(other.vx, other.vz);
-            const magSpeed = Math.hypot(mag.vx, mag.vz);
-            // Pull active moving balls strongly so curved shots feel magical yet stationary balls don't drift forever!
-            if (otherSpeed > 0.06 || magSpeed > 0.06) {
-              const strength = MAGNET_ACCEL * (1.0 - dist / MAGNET_RANGE);
-              const nx = dx / dist;
-              const nz = dz / dist;
-              other.vx += nx * strength * dt;
-              other.vz += nz * strength * dt;
-              // Newton's 3rd reaction (lighter on heavy magnet)
-              mag.vx -= nx * strength * 0.22 * dt;
-              mag.vz -= nz * strength * 0.22 * dt;
-            }
-          }
-        }
+    // Magnet pairs exchange equal and opposite impulses. Fade out the force
+    // at low speeds so a cluster does not tow itself indefinitely.
+    for (const mag of live) {
+      if (mag.kind !== 'magnet') continue;
+      for (const other of live) {
+        if (other.kind === 'shard' || (other.kind === 'magnet' && other.id <= mag.id)) continue;
+        const dx = mag.x - other.x, dz = mag.z - other.z;
+        const dist = Math.hypot(dx, dz);
+        const gap = dist - mag.radius - other.radius;
+        if (gap <= 0 || dist >= MAGNET_RANGE) continue;
+        // A passing magnet bends rolling balls without dislodging a frozen rack.
+        const speed = Math.max(Math.hypot(other.vx, other.vz),
+          other.kind === 'magnet' ? Math.hypot(mag.vx, mag.vz) : 0);
+        const moving = Math.max(0, Math.min(1, (speed - 0.15) / 0.40));
+        // Ease off within one ball diameter so attraction does not chatter
+        // against the separating impulse at hard contact.
+        const approach = Math.min(1, gap / (mag.radius + other.radius));
+        const pull = MAGNET_ACCEL * (1 - dist / MAGNET_RANGE) * moving * approach * dt / dist;
+        other.vx += dx * pull;
+        other.vz += dz * pull;
+        mag.vx -= dx * pull * other.mass / mag.mass;
+        mag.vz -= dz * pull * other.mass / mag.mass;
       }
     }
-
-    // 3. Cloth physics: sliding friction (follow/draw spin!) + rolling resistance + side English decay
+    // Sliding friction, rolling resistance and side English decay
     for (const b of live) {
-      // Contact point velocity relative to cloth: v_slip = v - omega x (-R*up)
-      // Since rolling without slip is vx = -wz*R, vz = wx*R:
+      if (!b.vx && !b.vz && !b.wx && !b.wz && !b.wy) continue;
+      // Bottom contact velocity relative to the cloth, v + omega x (-R*up).
       const slipX = b.vx + b.wz * b.radius;
       const slipZ = b.vz - b.wx * b.radius;
       const slipMag = Math.hypot(slipX, slipZ);
@@ -670,28 +675,14 @@ export class BilliardsSim {
         }
       }
 
-      // Gentle swerve curve from side English while sliding
-      if (Math.abs(b.wy) > 0.05) {
-        const speed = Math.hypot(b.vx, b.vz);
-        if (speed > 0.08) {
-          const perpX = -b.vz / speed;
-          const perpZ = b.vx / speed;
-          const swerve = b.wy * 0.0016 * dt;
-          b.vx += perpX * swerve;
-          b.vz += perpZ * swerve;
-        }
-        const wyDecel = MU_SPIN_Y * 60.0 * dt;
-        b.wy = Math.abs(b.wy) <= wyDecel ? 0 : b.wy - Math.sign(b.wy) * wyDecel;
-      } else {
-        b.wy = 0;
-      }
-
-      // Integrate position
-      b.x += b.vx * dt;
-      b.z += b.vz * dt;
+      // A level cue has no massé. English changes the cut and rebound at
+      // contact. Vertical-axis spin alone cannot steer a rolling ball.
+      b.wy = Math.sign(b.wy) * Math.max(0, Math.abs(b.wy) - SPIN_DECEL * dt);
     }
 
-    // 4. Velvet Draw Trail recording & ball crossing boost
+    this.moveBalls(live, dt);
+
+    // Velvet Draw Trail recording & ball crossing boost
     if (this.recordingDrawTrail) {
       const cue = this.getCueBall();
       if (!cue.potted && this.drawTrailLength < 1.25 && this.drawTrail.length > 0) {
@@ -722,153 +713,38 @@ export class BilliardsSim {
       }
     }
 
-    // 5. Pairwise ball-ball collisions (4 relaxation passes for crisp rack breaks!)
-    const newlyShattered: { ball: BallState; impactVx: number; impactVz: number }[] = [];
-    for (let iter = 0; iter < 4; iter++) {
-      for (let i = 0; i < live.length; i++) {
-        const a = live[i];
-        if (a.shattered || a.potted) continue;
-        for (let j = i + 1; j < live.length; j++) {
-          const b = live[j];
-          if (b.shattered || b.potted) continue;
-
-          const dx = b.x - a.x;
-          const dz = b.z - a.z;
-          const minDist = a.radius + b.radius;
-          const distSq = dx * dx + dz * dz;
-          if (distSq >= minDist * minDist || distSq < 1e-12) continue;
-
-          const dist = Math.sqrt(distSq);
-          const nx = dx / dist;
-          const nz = dz / dist;
-          const overlap = minDist - dist;
-
-          const invMa = 1 / a.mass;
-          const invMb = 1 / b.mass;
-          const invSum = invMa + invMb;
-
-          // Positional resolution
-          a.x -= nx * overlap * (invMa / invSum);
-          a.z -= nz * overlap * (invMa / invSum);
-          b.x += nx * overlap * (invMb / invSum);
-          b.z += nz * overlap * (invMb / invSum);
-
-          // Relative velocity along normal
-          const rvx = b.vx - a.vx;
-          const rvz = b.vz - a.vz;
-          const vn = rvx * nx + rvz * nz;
-          if (vn >= 0) continue;
-
-          const impactSpeed = -vn;
-          const jImp = (-(1 + RESTITUTION_BALL) * vn) / invSum;
-          a.vx -= jImp * invMa * nx;
-          a.vz -= jImp * invMa * nz;
-          b.vx += jImp * invMb * nx;
-          b.vz += jImp * invMb * nz;
-
-          // Subtle collision-induced throw from side spin
-          if (Math.abs(a.wy) > 0.5) {
-            const tx = -nz;
-            const tz = nx;
-            const throwDv = Math.max(-0.18, Math.min(0.18, a.wy * 0.004 * impactSpeed));
-            b.vx += tx * throwDv;
-            b.vz += tz * throwDv;
-          }
-
-          if (iter === 0) {
-            this.handleBallCollisionMechanics(a, b, impactSpeed, newlyShattered);
-          }
-        }
-      }
-    }
-
-    // Spawn crystal shards for any Glass Ball shattered during this substep
-    for (const s of newlyShattered) {
-      this.spawnGlassShards(s.ball, s.impactVx, s.impactVz);
-    }
-
-    // 6. Central Brass Bumper Pin collision
-    if (this.bumper) {
-      const bm = this.bumper;
-      for (const b of live) {
-        if (b.potted || b.shattered) continue;
-        const dx = b.x - bm.x;
-        const dz = b.z - bm.z;
-        const minD = b.radius + bm.radius;
-        const dSq = dx * dx + dz * dz;
-        if (dSq < minD * minD && dSq > 1e-10) {
-          const d = Math.sqrt(dSq);
-          const nx = dx / d;
-          const nz = dz / d;
-          b.x = bm.x + nx * minD;
-          b.z = bm.z + nz * minD;
-          const vn = b.vx * nx + b.vz * nz;
-          if (vn < 0) {
-            const kick = Math.max(-vn * RESTITUTION_BUMPER, 0.95);
-            b.vx += (kick - vn) * nx;
-            b.vz += (kick - vn) * nz;
-            bm.pulse = 1.0;
-            this.stats.bumperHits += 1;
-            const chips = REMIX.bumper.chips;
-            const multAdd = REMIX.bumper.mult;
-            this.shotChips += chips;
-            this.shotMult = roundMult(this.shotMult + multAdd);
-            this.emit({ type: 'bumper_hit', x: bm.x, z: bm.z, speed: -vn, chips, multAdd });
-          }
-        }
-      }
-    }
-
-    // 7. Pocket checks, funnel lip gravity, jaw knuckles, and cushion rail rebounds!
+    // Check the pocket mouths and protect the table boundaries.
     for (const b of this.balls) {
       if (b.potted || b.shattered) continue;
+      // All six pockets are on the long rails. Skip the pocket search for
+      // balls in the middle of the bed, especially during a lengthy preview.
+      if (Math.abs(b.z) < TABLE_HALF_D - POCKET_REACH && Math.abs(b.x) < TABLE_HALF_W - b.radius) continue;
 
       // Check pocket drop & gentle lip funnel
       let nearPocket = false;
       let dropped = false;
       for (const p of POCKETS) {
-        const dropR = this.getPocketDropRadius(p);
         const dx = p.x - b.x;
         const dz = p.z - b.z;
+        if (Math.abs(dx) > POCKET_REACH || Math.abs(dz) > POCKET_REACH) continue;
+        const dropR = this.getPocketDropRadius(p);
         const dist = Math.hypot(dx, dz);
         if (dist < dropR) {
           this.handleBallPotted(b, p);
           dropped = true;
           break;
         }
-        if (dist < dropR + 0.042) {
+        if (dist < dropR + LIP_WIDTH) {
           nearPocket = true;
           // Lip gravity pulls ball cleanly into pocket throat when perched on the edge
-          const pull = 2.6 * (1.0 - (dist - dropR) / 0.042);
+          const pull = 2.6 * (1.0 - (dist - dropR) / LIP_WIDTH);
           b.vx += (dx / dist) * pull * dt;
           b.vz += (dz / dist) * pull * dt;
         }
       }
       if (dropped) continue;
 
-      // Jaw knuckle collisions (authentic rubber pocket corner rattle)
-      for (const k of JAW_KNUCKLES) {
-        const dx = b.x - k.x;
-        const dz = b.z - k.z;
-        const minD = b.radius + JAW_KNUCKLE_R;
-        const dSq = dx * dx + dz * dz;
-        if (dSq < minD * minD && dSq > 1e-10) {
-          const d = Math.sqrt(dSq);
-          const nx = dx / d;
-          const nz = dz / d;
-          b.x = k.x + nx * minD;
-          b.z = k.z + nz * minD;
-          const vn = b.vx * nx + b.vz * nz;
-          if (vn < 0) {
-            b.vx -= (1 + RESTITUTION_RAIL) * vn * nx;
-            b.vz -= (1 + RESTITUTION_RAIL) * vn * nz;
-            b.railBounces += 1;
-            this.emit({ type: 'rail_hit', x: b.x, z: b.z, speed: -vn, ballId: b.id });
-          }
-        }
-      }
-
-      // Main 4 cushions (ONLY where not inside a pocket jaw opening!)
+      // Correct any penetration caused by a new shard or overlapping spawn.
       const inCornerZ = Math.abs(b.z) > TABLE_HALF_D - JAW_GAP_CORNER;
       const inCornerX = Math.abs(b.x) > TABLE_HALF_W - JAW_GAP_CORNER;
       const inSideX = Math.abs(b.x) < JAW_GAP_SIDE;
@@ -876,57 +752,8 @@ export class BilliardsSim {
       const maxX = TABLE_HALF_W - b.radius;
       const maxZ = TABLE_HALF_D - b.radius;
 
-      // Left / Right short cushions
-      if (!inCornerZ) {
-        if (b.x < -maxX) {
-          b.x = -maxX;
-          if (b.vx < 0) {
-            const impact = -b.vx;
-            b.vx = impact * RESTITUTION_RAIL;
-            // Side English shifts rebound angle along Z!
-            b.vz += b.wy * b.radius * 0.24;
-            b.wy *= 0.62;
-            b.railBounces += 1;
-            this.emit({ type: 'rail_hit', x: b.x, z: b.z, speed: impact, ballId: b.id });
-          }
-        } else if (b.x > maxX) {
-          b.x = maxX;
-          if (b.vx > 0) {
-            const impact = b.vx;
-            b.vx = -impact * RESTITUTION_RAIL;
-            b.vz -= b.wy * b.radius * 0.24;
-            b.wy *= 0.62;
-            b.railBounces += 1;
-            this.emit({ type: 'rail_hit', x: b.x, z: b.z, speed: impact, ballId: b.id });
-          }
-        }
-      }
-
-      // Top / Bottom long cushions
-      if (!inCornerX && !inSideX) {
-        if (b.z < -maxZ) {
-          b.z = -maxZ;
-          if (b.vz < 0) {
-            const impact = -b.vz;
-            b.vz = impact * RESTITUTION_RAIL;
-            b.vx -= b.wy * b.radius * 0.24;
-            b.wy *= 0.62;
-            b.railBounces += 1;
-            this.emit({ type: 'rail_hit', x: b.x, z: b.z, speed: impact, ballId: b.id });
-          }
-        } else if (b.z > maxZ) {
-          b.z = maxZ;
-          if (b.vz > 0) {
-            const impact = b.vz;
-            b.vz = -impact * RESTITUTION_RAIL;
-            b.vx += b.wy * b.radius * 0.24;
-            b.wy *= 0.62;
-            b.railBounces += 1;
-            this.emit({ type: 'rail_hit', x: b.x, z: b.z, speed: impact, ballId: b.id });
-          }
-        }
-      }
-
+      if (!inCornerZ) b.x = Math.max(-maxX, Math.min(maxX, b.x));
+      if (!inCornerX && !inSideX) b.z = Math.max(-maxZ, Math.min(maxZ, b.z));
       // Absolute anti-tunneling envelope: if ball is deep past the rail mouth inside a pocket lane, pot it cleanly!
       if (Math.abs(b.x) > TABLE_HALF_W + 0.025 || Math.abs(b.z) > TABLE_HALF_D + 0.025) {
         if (nearPocket || inCornerX || inCornerZ || inSideX) {
@@ -938,6 +765,57 @@ export class BilliardsSim {
         }
       }
     }
+  }
+
+  private moveBalls(live: BallState[], dt: number): void {
+    const broken: { ball: BallState; impactVx: number; impactVz: number }[] = [];
+    separateOverlaps(live, this.bumper);
+    let remaining = dt;
+    // Bound the work in pathological stacks of touching balls. If they jam,
+    // defer motion to the next tick instead of tunneling through the rack.
+    for (let contact = 0; remaining > 0 && contact < 48; ++contact) {
+      const hit = nextContact(live, this.bumper, remaining);
+      const travel = hit?.time ?? remaining;
+      for (const ball of live) {
+        if (ball.shattered) continue;
+        ball.x += travel * ball.vx;
+        ball.z += travel * ball.vz;
+      }
+      if (!hit) break;
+      remaining -= travel;
+      this.guide?.contact(hit);
+      const { ball, other, nx, nz } = hit;
+      if (hit.kind === 'bumper' && this.bumper) {
+        const speed = ball.vx * nx + ball.vz * nz;
+        const kick = Math.max(speed * RESTITUTION_BUMPER, 0.95);
+        ball.vx -= (kick + speed) * nx;
+        ball.vz -= (kick + speed) * nz;
+        this.bumper.pulse = 1;
+        this.stats.bumperHits += 1;
+        const { chips, mult: multAdd } = REMIX.bumper;
+        this.shotChips += chips;
+        this.shotMult = roundMult(this.shotMult + multAdd);
+        this.emit({ type: 'bumper_hit', x: this.bumper.x, z: this.bumper.z, speed, chips, multAdd });
+      } else {
+        const speed = impact(ball, other, nx, nz);
+        // Magnets can hold two balls together, and a spinning ball can stay
+        // pressed against a rail. Resolve every impact, but score and sound a
+        // rapid string of soft taps as one contact. Hard re-hits still count.
+        const key = ball.id + '/' + (other?.id ?? 'rail');
+        const last = this.lastImpact.get(key) ?? -Infinity;
+        this.lastImpact.set(key, this.shotElapsed);
+        if (speed < Math.min(0.4, GLASS_SHATTER_SPEED) && this.shotElapsed - last < 0.10) continue;
+        const cueContact = other && (ball.kind === 'cue' || other.kind === 'cue');
+        if (!cueContact && speed < 0.035) continue;
+        if (other) {
+          this.handleBallCollisionMechanics(ball, other, speed, broken);
+        } else {
+          ball.railBounces += 1;
+          this.emit({ type: 'rail_hit', x: ball.x, z: ball.z, speed, ballId: ball.id });
+        }
+      }
+    }
+    for (const s of broken) this.spawnGlassShards(s.ball, s.impactVx, s.impactVz);
   }
 
   private handleBallCollisionMechanics(
@@ -1209,12 +1087,16 @@ export class BilliardsSim {
     for (const b of this.balls) {
       if (b.potted || b.shattered) continue;
       if (Math.hypot(b.vx, b.vz) > STOP_SPEED_EPS) return false;
+      // A drawing ball momentarily has zero center speed before reversing.
+      if (Math.hypot(b.wx, b.wz) * b.radius > STOP_SPEED_EPS) return false;
       if (b.kind === 'shard' && b.lifeRemaining > 0) return false;
     }
     return true;
   }
 
   private settleShot(): void {
+    // Residual side spin cannot leak into the next shot after the table settles.
+    for (const b of this.balls) b.vx = b.vz = b.wx = b.wy = b.wz = 0;
     // Clean up phantom twins & expired shards
     this.balls = this.balls.filter((b) => b.kind !== 'phantom' && b.kind !== 'shard');
 
@@ -1356,186 +1238,35 @@ export class BilliardsSim {
     this.phase = 'draft';
   }
 
-  /**
-   * Honest analytical swept-circle aiming raycast showing cue line, ghost ball at contact,
-   * and target ball trajectory (plus extra rail bounce preview with Ricochet Chalk!).
-   */
-  predictShot(angle: number): AimPrediction {
-    const cue = this.getCueBall();
-    const ox = cue.x;
-    const oz = cue.z;
-    const dx = Math.cos(angle);
-    const dz = Math.sin(angle);
-    const R = cue.radius;
-    const maxBounces = this.hasRelic('ricochet_chalk') ? 2 : 1;
+  /** Trace the same 240 Hz dynamics as the eventual strike. Limit the time
+   * horizon and retain only the last aim, so a stationary mouse costs no ticks.
+   * The layout is public and practice can move balls between requests. */
+  predictShot(angle: number, power = 0.55, topSpin = 0, sideSpin = 0, practice = false): AimPrediction {
+    const key = [
+      angle, power, topSpin, sideSpin, practice, this.shotIndexInRack, this.mercuryUsedThisRack,
+      this.relics, this.bumper?.x, this.bumper?.z, this.bumper?.radius,
+      ...this.balls.map(b => [b.id, b.kind, b.x, b.z, b.vx, b.vz, b.wx, b.wy, b.wz,
+        b.radius, b.mass, b.potted, b.shattered]),
+    ].join('|');
+    if (this.preview?.key === key) return this.preview.prediction;
 
-    const cuePath: Vec2[] = [{ x: ox, z: oz }];
-    let curX = ox;
-    let curZ = oz;
-    let dirX = dx;
-    let dirZ = dz;
-
-    for (let seg = 0; seg < maxBounces; seg++) {
-      let bestT = 6.0;
-      let hitKind: AimPrediction['hitKind'] = 'none';
-      let hitBall: BallState | null = null;
-      let hitPocketId: string | null = null;
-      let hitNormalX = 0;
-      let hitNormalZ = 0;
-
-      // 1. Swept circle vs all active object balls
-      for (const b of this.balls) {
-        if (b.id === cue.id || b.potted || b.shattered) continue;
-        const sumR = R + b.radius;
-        const fx = curX - b.x;
-        const fz = curZ - b.z;
-        const bDot = fx * dirX + fz * dirZ;
-        const cVal = fx * fx + fz * fz - sumR * sumR;
-        if (bDot >= 0 && cVal > 0) continue;
-        const disc = bDot * bDot - cVal;
-        if (disc < 0) continue;
-        const t = -bDot - Math.sqrt(disc);
-        if (t > 0.001 && t < bestT) {
-          bestT = t;
-          hitKind = 'ball';
-          hitBall = b;
-        }
-      }
-
-      // 2. Swept circle vs Brass Bumper Pin
-      if (this.bumper) {
-        const sumR = R + this.bumper.radius;
-        const fx = curX - this.bumper.x;
-        const fz = curZ - this.bumper.z;
-        const bDot = fx * dirX + fz * dirZ;
-        const cVal = fx * fx + fz * fz - sumR * sumR;
-        const disc = bDot * bDot - cVal;
-        if (disc >= 0) {
-          const t = -bDot - Math.sqrt(disc);
-          if (t > 0.001 && t < bestT) {
-            bestT = t;
-            hitKind = 'bumper';
-            hitBall = null;
-            const hx = curX + dirX * t;
-            const hz = curZ + dirZ * t;
-            const nl = Math.hypot(hx - this.bumper.x, hz - this.bumper.z) || 1;
-            hitNormalX = (hx - this.bumper.x) / nl;
-            hitNormalZ = (hz - this.bumper.z) / nl;
-          }
-        }
-      }
-
-      // 3. Swept circle vs 4 inner rail planes
-      const maxX = TABLE_HALF_W - R;
-      const maxZ = TABLE_HALF_D - R;
-      const planes = [
-        { t: dirX < -1e-6 ? (-maxX - curX) / dirX : Infinity, nx: 1, nz: 0 },
-        { t: dirX > 1e-6 ? (maxX - curX) / dirX : Infinity, nx: -1, nz: 0 },
-        { t: dirZ < -1e-6 ? (-maxZ - curZ) / dirZ : Infinity, nx: 0, nz: 1 },
-        { t: dirZ > 1e-6 ? (maxZ - curZ) / dirZ : Infinity, nx: 0, nz: -1 },
-      ];
-      for (const pl of planes) {
-        if (pl.t > 0.001 && pl.t < bestT) {
-          bestT = pl.t;
-          hitKind = 'rail';
-          hitBall = null;
-          hitNormalX = pl.nx;
-          hitNormalZ = pl.nz;
-        }
-      }
-
-      const endX = curX + dirX * bestT;
-      const endZ = curZ + dirZ * bestT;
-      cuePath.push({ x: endX, z: endZ });
-
-      // Check if rail impact actually lands inside a pocket mouth
-      if (hitKind === 'rail') {
-        for (const p of POCKETS) {
-          if (Math.hypot(endX - p.x, endZ - p.z) < this.getPocketDropRadius(p) + 0.025) {
-            hitKind = 'pocket';
-            hitPocketId = p.id;
-            break;
-          }
-        }
-      }
-
-      if (hitKind === 'ball' && hitBall) {
-        // Compute honest target ball deflection line!
-        const tdx = hitBall.x - endX;
-        const tdz = hitBall.z - endZ;
-        const tlen = Math.hypot(tdx, tdz) || 1;
-        const tnx = tdx / tlen;
-        const tnz = tdz / tlen;
-        const targetLen = this.hasRelic('ricochet_chalk') ? 0.95 : 0.62;
-        const targetEnd = this.traceSimpleRay(hitBall.x, hitBall.z, tnx, tnz, targetLen, hitBall.radius);
-        return {
-          cuePath,
-          ghostPos: { x: endX, z: endZ },
-          targetPath: [{ x: hitBall.x, z: hitBall.z }, targetEnd],
-          hitKind: 'ball',
-          hitBallId: hitBall.id,
-          hitPocketId: null,
-        };
-      }
-
-      if (hitKind === 'pocket' || hitKind === 'none') {
-        return {
-          cuePath,
-          ghostPos: { x: endX, z: endZ },
-          targetPath: null,
-          hitKind,
-          hitBallId: null,
-          hitPocketId,
-        };
-      }
-
-      // Reflect for next segment using exact cushion restitution so bank previews are 100% honest!
-      const dot = dirX * hitNormalX + dirZ * hitNormalZ;
-      const bounceE = hitKind === 'bumper' ? RESTITUTION_BUMPER : RESTITUTION_RAIL;
-      const rx = dirX - (1 + bounceE) * dot * hitNormalX;
-      const rz = dirZ - (1 + bounceE) * dot * hitNormalZ;
-      const rlen = Math.hypot(rx, rz) || 1;
-      dirX = rx / rlen;
-      dirZ = rz / rlen;
-      curX = endX + hitNormalX * 0.002;
-      curZ = endZ + hitNormalZ * 0.002;
-
-      if (seg === maxBounces - 1) {
-        // Add a crisp short rebound stub so player sees the bank angle!
-        const stubLen = this.hasRelic('ricochet_chalk') ? 0.55 : 0.28;
-        const stubEnd = this.traceSimpleRay(curX, curZ, dirX, dirZ, stubLen, R);
-        cuePath.push(stubEnd);
-        return {
-          cuePath,
-          ghostPos: { x: endX, z: endZ },
-          targetPath: null,
-          hitKind,
-          hitBallId: null,
-          hitPocketId: null,
-        };
-      }
+    const sim = new BilliardsSim(this.seed, this.isDaily);
+    sim.balls = this.balls.map(b => ({ ...b }));
+    sim.bumper = this.bumper && { ...this.bumper };
+    sim.relics = [...this.relics];
+    sim.shotIndexInRack = this.shotIndexInRack;
+    sim.mercuryUsedThisRack = this.mercuryUsedThisRack;
+    sim.nextBallId = this.nextBallId;
+    sim.strike({ angle, power, topSpin, sideSpin });
+    const guide = new ShotGuide(sim.getCueBall(), this.hasRelic('ricochet_chalk'), practice);
+    sim.guide = guide;
+    const maxTicks = (practice ? 5 : 2.5) / SUBSTEP_DT;
+    for (let tick = 1; tick <= maxTicks; ++tick) {
+      sim.substep(SUBSTEP_DT);
+      if (guide.sample(tick === maxTicks)) break;
     }
-
-    return {
-      cuePath,
-      ghostPos: null,
-      targetPath: null,
-      hitKind: 'none',
-      hitBallId: null,
-      hitPocketId: null,
-    };
-  }
-
-  private traceSimpleRay(ox: number, oz: number, dx: number, dz: number, maxLen: number, r: number): Vec2 {
-    const maxX = TABLE_HALF_W - r;
-    const maxZ = TABLE_HALF_D - r;
-    let bestT = maxLen;
-    if (dx < -1e-6) bestT = Math.min(bestT, (-maxX - ox) / dx);
-    if (dx > 1e-6) bestT = Math.min(bestT, (maxX - ox) / dx);
-    if (dz < -1e-6) bestT = Math.min(bestT, (-maxZ - oz) / dz);
-    if (dz > 1e-6) bestT = Math.min(bestT, (maxZ - oz) / dz);
-    bestT = Math.max(0.02, bestT);
-    return { x: ox + dx * bestT, z: oz + dz * bestT };
+    this.preview = { key, prediction: guide.result };
+    return guide.result;
   }
 }
 

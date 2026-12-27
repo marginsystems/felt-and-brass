@@ -7,7 +7,7 @@ import { mkdirSync } from 'node:fs';
 import { once } from 'node:events';
 const win = process.platform === 'win32';
 const root = resolve('dist');
-const mime = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json', '.webp': 'image/webp' };
+const mime = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json', '.webp': 'image/webp', '.svg': 'image/svg+xml' };
 const server = createServer(async (req,res) => {
   try {
     const path = new URL(req.url, 'http://localhost').pathname;
@@ -122,6 +122,9 @@ try {
     await snap('club',320);
     await run(()=>window.__FELT__.setCamera([0.22,0.994,0.35],[0.67,0.853,0],32));
     await snap('brass',160);
+  } else if (process.env.SMALL_PHONE) {
+    const { mobile } = await import('./check-mobile.mjs');
+    await mobile(page,snap);
   } else if (process.env.MOBILE) {
     const { touch } = await import('./check-play.mjs');
     await touch(page,snap);

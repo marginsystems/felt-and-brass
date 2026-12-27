@@ -187,8 +187,12 @@ export async function touch(page, snap) {
   await tap('btn-pause');
   await tap('btn-title-pause');
   await tap('btn-play-run');
+  await page.waitForSelector('.hud.overhead');
+  await tap('btn-cam-toggle');
+  await page.waitForSelector('.hud:not(.overhead)');
   await snap('retina-aim',1350);
   await tap('btn-cam-toggle');
+  await page.waitForSelector('.hud.overhead');
   // The plan camera reserves the first 56 CSS pixels above the cushions.
   for (const [width,height,name] of [[844,390,'retina-overhead'],[480,270,'compact-run'],[667,375,'wide-run']]) {
     await page.setViewportSize({width,height});

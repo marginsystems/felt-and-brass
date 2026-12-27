@@ -46,6 +46,10 @@ The first UV set carries sRGB base color, linear tangent-space normals and linea
 
 All nine `Hero_` materials have at least 1024 pixels on each axis for all three inputs. The distant furniture keeps its original 512 px maps.
 
+## Studio credit
+
+The studio link uses the official Mergestorm mark from the project's `frontend/public/images/mergestorm-mark.svg` at `3c28440aa`. It appears in white against the dark title screen.
+
 ## Decoder
 
 The local Draco glTF decoder in `public/draco/` is bundled from Three.js (Apache-2.0 / MIT compatible).

@@ -45,7 +45,7 @@ export class ShotSchool {
       if (!tap || event.touches.length || !event.cancelable) return;
       const end = event.changedTouches[0];
       if (end.identifier !== tap.identifier || Math.hypot(end.clientX - tap.clientX, end.clientY - tap.clientY) > 8 ||
-          document.elementFromPoint(end.clientX, end.clientY) !== lessons) return;
+          !lessons.contains(document.elementFromPoint(end.clientX, end.clientY))) return;
       event.preventDefault();
       this.choose();
     }, { passive: false });
@@ -87,6 +87,7 @@ export class ShotSchool {
     this.replaying = false;
     this.result = null;
     el('hud').classList.toggle('practice', this.active);
+    el('hud').classList.remove('worked-example');
     el('btn-restart-pause').textContent = this.active ? 'RESET DRILL' : 'NEW RUN';
     this.marks.visible = this.active;
     this.update();
@@ -137,6 +138,10 @@ export class ShotSchool {
     el('btn-hint').setAttribute('aria-pressed', String(this.hints));
     el('btn-hint').textContent = this.hints ? 'Hint on' : 'Hint off';
     el('btn-next').textContent = this.index === DRILLS.length - 1 ? 'Finish' : 'Next →';
+    const objective = d.bank ? 'One cushion' : d.zone ? 'Pot + position' : d.pocket.startsWith('side') ? 'Side pocket' : 'Corner pocket';
+    const brief = this.result ? this.result.feedback.split('. ')[0] : this.shot ? `${Math.round(this.shot.power * 100)}% power`
+      : showHint ? `${Math.round(100 * d.power)}% · ${spin}` : objective;
+    el('lesson-brief').textContent = brief;
     el('lesson-guide').textContent = showHint ? `${Math.round(100 * d.power)}% power · ${spin}` : '';
   }
 }

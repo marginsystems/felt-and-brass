@@ -58,105 +58,133 @@
               <span>Daily parlor<small id="daily-seed-label"></small></span>
             </button>
           </div>
-          <a id="maker" class="maker" href="https://mergestorm.ai/?utm_source=felt-and-brass&amp;utm_medium=game&amp;utm_campaign=built-by" target="_blank" rel="noopener">Built by <b>Mergestorm</b></a>
+          <a id="maker" class="maker" href="https://mergestorm.ai/?utm_source=felt-and-brass&amp;utm_medium=game&amp;utm_campaign=built-by" target="_blank" rel="noopener"><img src="./mergestorm-mark.svg" alt="" aria-hidden="true" width="19" height="19">Built by <b>Mergestorm</b></a>
         </div>
       </div>
 
       <!-- Active Gameplay Parlor HUD -->
       <div id="hud" class="hud hidden">
-        <section id="match" aria-label="Beat the ghost">
-          <div class="lesson-heading">Race to 3</div>
-          <h2 id="match-score"></h2>
-          <div id="match-goal" aria-live="polite"></div>
-          <div id="match-rule"></div>
-          <div class="lesson-actions">
-            <button id="match-action" type="button">Set cue ball</button>
-            <button id="match-exit" type="button">Exit</button>
-          </div>
-        </section>
-        <section id="lesson" aria-label="Shot school">
-          <div class="lesson-heading">
-            <button id="btn-lessons" type="button" title="Choose a drill">Shot school</button>
-            <span id="lesson-number"></span>
-          </div>
-          <div id="instruction" aria-live="polite">
-            <h2 id="lesson-name"></h2>
-            <div id="lesson-goal"></div>
-            <div id="lesson-tip"></div>
-            <div id="lesson-guide"></div>
-          </div>
-          <div class="lesson-actions">
-            <button id="btn-hint" type="button">Hint</button>
-            <button id="btn-review" type="button" class="hidden">Slow-mo</button>
-            <button id="btn-retry" type="button">Reset</button>
-            <button id="btn-next" type="button">Next →</button>
-          </div>
-        </section>
-        <div id="fine-aim">
-          <button id="nudge-left" aria-label="Aim a little left" type="button">‹</button>
-          <div id="fine-label">Fine aim</div>
-          <button id="nudge-right" aria-label="Aim a little right" type="button">›</button>
-        </div>
-        <!-- Top-Left: Ante & Score Ledger Plaque -->
-        <div class="plaque plaque-score">
-          <div class="plaque-header">
-            <span id="hud-ante-label" class="eyebrow-gold">ANTE I · CLASSIC DIAMOND</span>
-            <span id="hud-mode-badge" class="mode-badge">RUN</span>
-          </div>
-          <div class="score-row">
-            <div class="score-block">
-              <div class="micro-label">RACK SCORE</div>
-              <div class="score-value"><span id="hud-rack-score">0</span> <span class="score-target">/ <span id="hud-target-score">450</span></span></div>
+        <div class="table-top">
+          <section id="match" aria-label="Beat the ghost">
+            <div class="lesson-heading">Race to 3</div>
+            <h2 id="match-score"></h2>
+            <div id="match-goal" aria-live="polite"></div>
+            <div id="match-rule"></div>
+            <div class="lesson-actions">
+              <button id="match-action" type="button">Set cue ball</button>
+              <button id="match-exit" type="button">Exit</button>
             </div>
-            <div class="score-block align-right">
-              <div class="micro-label">TOTAL RUN</div>
-              <div id="hud-total-score" class="total-value">0</div>
+          </section>
+          <section id="lesson" aria-label="Shot school">
+            <div class="lesson-heading">
+              <button id="btn-lessons" type="button" title="Choose a drill" aria-label="Shot school, choose a drill"><span>Shot school</span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h12M9 12h12M9 18h12M3 6h.5M3 12h.5M3 18h.5"/></svg></button>
+              <span id="lesson-number"></span>
+            </div>
+            <div id="instruction" aria-live="polite">
+              <h2 id="lesson-name"></h2>
+              <div id="lesson-goal"></div>
+              <div id="lesson-tip"></div>
+              <div id="lesson-guide"></div>
+              <div id="lesson-brief"></div>
+            </div>
+            <div class="lesson-actions">
+              <button id="btn-hint" type="button">Hint</button>
+              <button id="btn-review" type="button" class="hidden">Slow-mo</button>
+              <button id="btn-retry" type="button">Reset</button>
+              <button id="btn-next" type="button">Next →</button>
+            </div>
+          </section>
+          <!-- Top-Left: Ante & Score Ledger Plaque -->
+          <div class="plaque plaque-score">
+            <div class="plaque-header">
+              <span id="hud-ante-label" class="eyebrow-gold">ANTE I · CLASSIC DIAMOND</span>
+              <span id="hud-mode-badge" class="mode-badge">RUN</span>
+            </div>
+            <div class="score-row">
+              <div class="score-block">
+                <div class="micro-label">RACK SCORE</div>
+                <div class="score-value"><span id="hud-rack-score">0</span> <span class="score-target">/ <span id="hud-target-score">450</span></span></div>
+              </div>
+              <div class="score-block align-right">
+                <div class="micro-label">TOTAL RUN</div>
+                <div id="hud-total-score" class="total-value">0</div>
+              </div>
+            </div>
+            <div class="progress-rail">
+              <div id="hud-progress-fill" class="progress-fill"></div>
+            </div>
+            <div class="combo-tray" id="hud-combo-tray">
+              <span class="chip-pill"><span id="hud-shot-chips">0</span> CHIPS</span>
+              <span class="mult-x">×</span>
+              <span class="mult-pill"><span id="hud-shot-mult">1.0</span> MULT</span>
+              <span id="hud-shot-chain" class="chain-tag"></span>
             </div>
           </div>
-          <div class="progress-rail">
-            <div id="hud-progress-fill" class="progress-fill"></div>
+
+          <!-- Top-Center: Active Brass Relics Ribbon + Special Table Modifiers -->
+          <div class="top-center-stack">
+            <div id="hud-relic-strip" class="relic-strip"></div>
+            <div id="hud-table-banner" class="table-banner hidden"></div>
           </div>
-          <div class="combo-tray" id="hud-combo-tray">
-            <span class="chip-pill"><span id="hud-shot-chips">0</span> CHIPS</span>
-            <span class="mult-x">×</span>
-            <span class="mult-pill"><span id="hud-shot-mult">1.0</span> MULT</span>
-            <span id="hud-shot-chain" class="chain-tag"></span>
+
+          <!-- Top-Right: Shots Remaining & Quick Controls -->
+          <div class="plaque plaque-shots">
+            <div class="plaque-header">
+              <span class="eyebrow-gold">SHOTS</span>
+              <div class="icon-btn-group">
+                <button id="btn-cam-toggle" class="icon-btn" type="button" title="Toggle Overhead View (V)" aria-label="View, switch camera"><span>VIEW</span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5.5" width="19" height="13" rx="3"/><path d="M5 8h.1M19 16h.1M12 6v1M12 17v1"/><circle cx="12" cy="12" r="2"/></svg></button>
+                <button id="btn-mute" class="icon-btn" type="button" title="Toggle Audio (M)" aria-label="Mute SFX"><span>SFX</span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9h4l5-4v14l-5-4H3z"/><path class="sound-on" d="M16 9a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12"/><path class="sound-off" d="m16 10 5 5m0-5-5 5"/></svg></button>
+                <button id="btn-pause" class="icon-btn" type="button" title="Pause (Esc)" aria-label="Menu, pause and help"><span>MENU</span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="3.6" d="M8 5v14M16 5v14"/></svg></button>
+              </div>
+            </div>
+            <div id="hud-shots-pips" role="img" class="shots-pips"></div>
+            <div id="hud-shots-text" class="shots-caption">5 SHOTS LEFT</div>
           </div>
         </div>
 
-        <!-- Top-Center: Active Brass Relics Ribbon + Special Table Modifiers -->
-        <div class="top-center-stack">
-          <div id="hud-relic-strip" class="relic-strip"></div>
-          <div id="hud-table-banner" class="table-banner hidden"></div>
-        </div>
-
-        <!-- Top-Right: Shots Remaining & Quick Controls -->
-        <div class="plaque plaque-shots">
-          <div class="plaque-header">
-            <span class="eyebrow-gold">SHOTS</span>
-            <div class="icon-btn-group">
-              <button id="btn-cam-toggle" class="icon-btn" type="button" title="Toggle Overhead View (V)">VIEW</button>
-              <button id="btn-mute" class="icon-btn" type="button" title="Toggle Audio (M)">SFX</button>
-              <button id="btn-pause" class="icon-btn" type="button" title="Pause (Esc)">MENU</button>
+        <div class="table-bottom">
+          <!-- Bottom-Left: Engraved Brass Power Gauge & Hint -->
+          <div class="bottom-left-cluster">
+            <div id="power-plaque" class="plaque plaque-power">
+              <div class="power-head">
+                <span class="micro-label">CUE STROKE</span>
+                <span id="stroke-prompt"></span>
+                <span id="hud-power-pct" class="power-pct">READY</span>
+              </div>
+              <div class="power-rail">
+                <div id="hud-power-fill" class="power-fill"></div>
+                <div class="power-ticks"></div>
+                <div id="power-mark"></div>
+              </div>
+              <div id="hud-status-hint" class="status-hint">Click a ball or drag sideways to aim</div>
             </div>
           </div>
-          <div id="hud-shots-pips" class="shots-pips"></div>
-          <div id="hud-shots-text" class="shots-caption">5 SHOTS LEFT</div>
-        </div>
 
-        <!-- Bottom-Left: Engraved Brass Power Gauge & Hint -->
-        <div class="bottom-left-cluster">
-          <div id="power-plaque" class="plaque plaque-power">
-            <div class="power-head">
-              <span class="micro-label">CUE STROKE</span>
-              <span id="hud-power-pct" class="power-pct">READY</span>
+          <div id="fine-aim">
+            <button id="nudge-left" aria-label="Aim a little left" type="button">‹</button>
+            <div id="fine-label">Fine aim</div>
+            <button id="nudge-right" aria-label="Aim a little right" type="button">›</button>
+          </div>
+          <!-- Bottom-Right: Interactive Cue-Ball English / Spin Widget -->
+          <div class="plaque plaque-spin">
+            <div class="spin-header">
+              <span class="micro-label">TIP POSITION</span>
+              <button id="btn-spin-reset" class="spin-reset-btn" type="button" title="Center Strike (C)">CENTER</button>
             </div>
-            <div class="power-rail">
-              <div id="hud-power-fill" class="power-fill"></div>
-              <div class="power-ticks"></div>
-              <div id="power-mark"></div>
+            <div class="spin-body">
+              <div id="spin-ball-pad" class="spin-ball-pad" role="group" aria-label="Cue ball strike point" aria-keyshortcuts="W S Q E C">
+                <div class="spin-crosshair-h"></div>
+                <div class="spin-crosshair-v"></div>
+                <div class="spin-safe-ring"></div>
+                <div id="tip-mark"></div>
+                <div id="spin-tip-dot" class="spin-tip-dot"></div>
+              </div>
+              <div class="spin-readout">
+                <div id="hud-spin-vert">CENTER</div>
+                <div id="hud-spin-side">NO SIDE</div>
+                <div class="spin-keys">W/S · Q/E</div>
+              </div>
             </div>
-            <div id="hud-status-hint" class="status-hint">Click a ball or drag sideways to aim</div>
           </div>
         </div>
 
@@ -167,27 +195,6 @@
           <span id="coach-rules" class="coach-rules"></span>
         </div>
 
-        <!-- Bottom-Right: Interactive Cue-Ball English / Spin Widget -->
-        <div class="plaque plaque-spin">
-          <div class="spin-header">
-            <span class="micro-label">TIP POSITION</span>
-            <button id="btn-spin-reset" class="spin-reset-btn" type="button" title="Center Strike (C)">CENTER</button>
-          </div>
-          <div class="spin-body">
-            <div id="spin-ball-pad" class="spin-ball-pad" role="group" aria-label="Cue ball strike point" aria-keyshortcuts="W S Q E C">
-              <div class="spin-crosshair-h"></div>
-              <div class="spin-crosshair-v"></div>
-              <div class="spin-safe-ring"></div>
-              <div id="tip-mark"></div>
-              <div id="spin-tip-dot" class="spin-tip-dot"></div>
-            </div>
-            <div class="spin-readout">
-              <div id="hud-spin-vert">CENTER</div>
-              <div id="hud-spin-side">NO SIDE</div>
-              <div class="spin-keys">W/S · Q/E</div>
-            </div>
-          </div>
-        </div>
       </div>
 
       <div id="school-overlay" role="dialog" aria-modal="true" aria-label="Shot school" class="overlay-screen hidden">
@@ -232,6 +239,7 @@
           <div class="brass-corner br"></div>
           <div class="title-eyebrow">PARLOR PAUSED</div>
           <h2 class="draft-title">INTERMISSION</h2>
+          <p id="pause-context"></p>
           <div class="lines-key"><span>White · aim</span><span>Gold · object ball</span><span>Blue · cue ball after impact</span></div>
           <div class="controls-grid">
             <div class="for-keys"><strong>Aim</strong><span>Click a ball, drag sideways, or A·D (Shift = fine)</span></div>
@@ -240,10 +248,10 @@
             <div class="for-keys"><strong>English Spin</strong><span>Click the cue ball pad, or W·S / Q·E</span></div>
             <div class="for-keys"><strong>Camera View</strong><span>V, or Tab in a run</span></div>
             <div class="for-keys"><strong>Shortcuts</strong><span>R Restart · M Mute · P Pause</span></div>
-            <div class="for-touch"><strong>Aim</strong><span>Tap a ball, or drag sideways</span></div>
-            <div class="for-touch"><strong>Shoot</strong><span>Pull down and let go</span></div>
-            <div class="for-touch"><strong>Cancel Stroke</strong><span>Slide back up</span></div>
-            <div class="for-touch"><strong>Spin</strong><span>Touch the cue ball pad off its middle</span></div>
+            <div class="for-touch"><strong>Aim</strong><span>Tap a ball or drag sideways</span></div>
+            <div class="for-touch"><strong>Shoot</strong><span>Pull down on the felt and release</span></div>
+            <div class="for-touch"><strong>Cancel</strong><span>Slide back up</span></div>
+            <div class="for-touch"><strong>Spin</strong><span>Tap off-center on the white pad</span></div>
           </div>
           <div class="modal-actions">
             <button id="btn-resume" class="brass-btn primary" type="button">RESUME TABLE</button>

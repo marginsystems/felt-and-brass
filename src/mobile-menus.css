@@ -1,0 +1,218 @@
+/* The arcade control occupies the upper left. Reserve its row on phones
+   in portrait, and its column when vertical space is at a premium. */
+/* On desktop the rack rules and full lesson text already appear on the table. */
+#pause-context { display: none; }
+
+@media (max-width: 900px), (max-height: 560px), (pointer: coarse) {
+  .overlay-screen, #title-overlay {
+    --gutter: clamp(10px, 3vw, 24px);
+    --inset: clamp(12px, 3.8vw, 24px);
+    --gap: clamp(7px, 1.35dvh, 12px);
+    padding: calc(52px + env(safe-area-inset-top))
+      calc(var(--gutter) + env(safe-area-inset-right))
+      calc(var(--gap) + env(safe-area-inset-bottom))
+      calc(var(--gutter) + env(safe-area-inset-left));
+    align-items: flex-start;
+    overscroll-behavior: contain;
+    touch-action: pan-y pinch-zoom;
+  }
+
+  /* A single scroll surface, including the actions. Auto margins collapse
+     on overflow so the heading is still reachable with larger text. */
+  .overlay-screen > * {
+    min-width: 0;
+    margin-block: auto;
+    overflow-wrap: anywhere;
+  }
+  .overlay-screen :is(button, a) { min-height: 44px; touch-action: manipulation; }
+  .overlay-screen .brass-btn {
+    min-width: 0;
+    padding: 8px 10px;
+    font-size: 13px;
+    letter-spacing: .055em;
+    line-height: 1.2;
+  }
+  .overlay-screen .brass-btn.primary { font-weight: 700; }
+  .overlay-screen :is(.mode-choice, .brass-btn, .relic-card):hover { transform: none; }
+  .overlay-screen button:active { filter: brightness(1.15); }
+
+  .parlor-crest { width: min(100%, 400px); }
+  .crest-title { font-size: min(9vw, 42px); letter-spacing: .09em; }
+  .crest-eyebrow { letter-spacing: .24em; }
+  .crest-rule, #loading-tip { margin: var(--gap) auto; }
+  .loading-bar-frame { margin-top: calc(1.5 * var(--gap)); }
+  .loading-status { letter-spacing: .08em; line-height: 1.35; }
+  #loading-tip { line-height: 1.4; }
+  #btn-reload { width: 100%; }
+
+  /* Leave the upper part of the portrait orbit clear of the title. */
+  #title-overlay {
+    justify-content: center;
+    background: linear-gradient(0deg, #04120ff7 6%, #04120feb 28%, #0615109c 48%, #050c0900 66%);
+  }
+  .title-card {
+    width: min(94%, 384px);
+    padding: 0;
+    margin-bottom: max(0px, calc(9dvh - 68px));
+  }
+  .club-mark { display: none; }
+  .title-card .title-logo { font-size: min(14vw, 62px); }
+  .title-card .title-eyebrow { margin-bottom: 6px; font-size: 10px; letter-spacing: .24em; }
+  .title-tagline { margin: 8px auto 0; font-size: 14px; text-wrap: balance; }
+  .title-card .title-actions { margin-top: calc(var(--gap) * 1.5); gap: var(--gap); }
+  .title-card .maker { margin: 2px auto 0; padding: 15px 10px; }
+  .mode-choice {
+    gap: 14px;
+    padding: clamp(7px, 1.3dvh, 12px) 16px;
+    font-size: 18px;
+  }
+  .mode-choice small { display: block; margin-top: 1px; letter-spacing: .02em; }
+  .mode-choice svg, .mode-choice::after { flex: none; }
+
+  .modal-card, .draft-panel {
+    width: min(100%, 540px);
+    padding: var(--inset);
+  }
+  .modal-card .draft-title, .draft-header .draft-title {
+    font-size: clamp(19px, 5.7vw, 28px);
+    letter-spacing: .045em;
+    margin: 0;
+    text-wrap: balance;
+  }
+  .title-eyebrow { font-size: 10px; letter-spacing: .14em; }
+  .draft-subtitle, #pause-context:not(:empty) {
+    display: block;
+    margin: var(--gap) auto 0;
+    color: var(--ivory-muted);
+    font-size: 14px;
+    line-height: 1.35;
+    text-wrap: pretty;
+  }
+
+  /* Keep every drill's passed state with its button. */
+  #drills {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin: var(--gap) auto;
+    gap: var(--gap);
+  }
+  #drills > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .drill { font-size: clamp(14px, 3.8vw, 17px); padding: 9px 7px; gap: 2px 7px; }
+  .drill span { width: 24px; height: 24px; line-height: 22px; }
+  #btn-ghost { margin: 0 0 var(--gap); }
+  #btn-school-back { width: 100%; font-size: 15px; }
+
+  .draft-header { margin-bottom: var(--gap); }
+  .draft-header .title-eyebrow { display: block; text-wrap: balance; }
+  .draft-cards { grid-template-columns: 1fr; gap: var(--gap); margin-bottom: var(--gap); }
+  .relic-card {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 4px 10px;
+    padding: 11px;
+  }
+  .relic-card-top { display: flex; grid-row: span 2; }
+  .relic-medallion { width: 34px; height: 34px; font-size: 17px; }
+  .relic-tag, .relic-card-cta { display: none; }
+  .relic-card-name { font-size: 16px; margin: 0; letter-spacing: .015em; }
+  .relic-card-desc { font: 13px/1.35 var(--font-ui); }
+  #btn-draft-skip { width: 100%; min-height: 42px; font-size: 12px; }
+
+  .lines-key {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 3px 14px;
+    margin-top: var(--gap);
+  }
+  .controls-grid, .end-stats {
+    display: grid;
+    margin: var(--gap) 0;
+    gap: var(--gap);
+  }
+  .controls-grid { grid-template-columns: 1fr; line-height: 1.3; }
+  .controls-grid > div { gap: 8px; padding-bottom: 5px; }
+  .controls-grid strong { letter-spacing: .02em; }
+  .end-stats, .modal-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--gap);
+  }
+  .stat-box { padding: 8px 4px; }
+  .stat-box .num { font-size: 20px; }
+  .stat-box .lbl, .owa-score-pill { letter-spacing: .06em; }
+  #end-subtitle { display: block; }
+  .owa-score-pill { display: block; padding: 6px; }
+  #btn-resume, #btn-endless { grid-column: 1 / -1; }
+
+  @media (min-aspect-ratio: 9/10) and (min-width: 460px) {
+    .overlay-screen, #title-overlay {
+      padding-top: calc(var(--gap) + env(safe-area-inset-top));
+      padding-left: calc(56px + env(safe-area-inset-left));
+    }
+    #title-overlay {
+      justify-content: flex-start;
+      background: linear-gradient(90deg, #030e0cf7, #04120fe6 26%, #061510aa 44%, #050c0900 68%);
+    }
+    .title-card { width: min(40vw, 374px); margin-block: auto; }
+    .title-card .title-logo { font-size: min(6.8vw, 11dvh, 62px); }
+    .modal-card { width: min(100%, 660px); }
+    .draft-panel { width: min(100%, 800px); }
+    .draft-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .relic-card { display: flex; gap: 7px; }
+    .controls-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 22px; }
+    .controls-grid > div { flex-direction: column; justify-content: flex-start; gap: 2px; }
+    .controls-grid span { text-align: left; }
+    .end-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .modal-actions { display: flex; flex-wrap: nowrap; }
+    .modal-actions .brass-btn { flex: 1; }
+  }
+
+  @media (max-height: 640px) {
+    .title-tagline, #pause-overlay .title-eyebrow, .syllabus .title-eyebrow, .syllabus .draft-subtitle,
+    .draft-header .draft-subtitle { display: none; }
+    .drill { padding: 6px; }
+    .relic-card { padding: 8px; }
+    .mode-choice { padding: 7px 12px; gap: 10px; font-size: 17px; }
+    .mode-choice small { font-size: 11px; }
+  }
+
+  @media (max-width: 355px) and (max-height: 560px) {
+    .relic-card { grid-template-columns: 1fr; padding: 6px 8px; }
+    .relic-card-top { display: none; }
+    .relic-card-desc { font-size: 12px; }
+    .drill { gap: 2px 4px; padding-inline: 4px; }
+  }
+
+  @media (max-height: 560px) and (min-width: 460px) {
+    .overlay-screen, #title-overlay { --gap: 6px; --inset: 12px; }
+    .modal-card .draft-title, .draft-header .draft-title { font-size: 21px; }
+    .syllabus { display: grid; grid-template-columns: minmax(0, 1fr) 24%; column-gap: var(--gap); }
+    .syllabus .draft-title, #drills { grid-column: 1 / -1; }
+    #drills { grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+    #btn-ghost { margin: 0; }
+    .drill { font-size: 14px; gap: 1px 5px; }
+    .drill span { width: 22px; height: 22px; line-height: 20px; }
+    .mode-choice svg { width: 21px; }
+    .relic-card-name { font-size: 15px; }
+    .relic-card-desc, .controls-grid, .draft-subtitle, #pause-context:not(:empty) { font-size: 12px; }
+    .overlay-screen .brass-btn { padding: 6px; }
+    .stat-box .num { font-size: 17px; }
+  }
+
+  @media (max-height: 340px) {
+    .overlay-screen, #title-overlay { --gap: 5px; --inset: 10px; }
+    .title-card .title-eyebrow { display: none; }
+    .title-card .title-actions { margin-top: 7px; }
+    .mode-choice { padding: 5px 10px; font-size: 16px; }
+    .relic-card-top, .brass-corner { display: none; }
+    .relic-card { gap: 4px; padding: 6px; }
+    .drill { padding: 3px; font-size: 13px; }
+    .drill small { font-size: 11px; }
+    .stat-box { padding: 5px 3px; }
+    .overlay-screen .brass-btn { font-size: 12px; }
+  }
+
+  @media (max-height: 300px), (max-width: 540px) and (min-aspect-ratio: 9/10) {
+    .title-card .mode-choice small { display: none; }
+  }
+}

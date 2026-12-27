@@ -1,8 +1,10 @@
 import './style.css';
+import './mobile-table.css';
+import './mobile-menus.css';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
-import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
+import { readStreet } from './loading/street.ts';
 
 import { REMIX } from './remix.config.ts';
 import { BilliardsSim, type BallState, type SimEvent } from './sim/billiards-sim.ts';
@@ -40,7 +42,7 @@ import { exampleStroke, judgeDrill, practiceRack } from './sim/practice.ts';
 const MUTE_KEY = 'felt-and-brass.muted';
 const BEST_KEY = 'felt-and-brass.best-run';
 const SHOT_KEY = 'felt-and-brass.has-shot';
-const TOUCH = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+const TOUCH = window.matchMedia('(pointer: coarse)').matches;
 const pixelRatio = () => window.devicePixelRatio || 1;
 // A silent QA launch survives reloads without changing anyone's stored preference.
 const silentLaunch = new URLSearchParams(location.search).get('mute') === '1';
@@ -84,6 +86,7 @@ declare global {
       setCleanCoverMode: (on: boolean, portrait?: boolean) => void;
       getBounceStats: () => ParlorBounceStats | null;
       inspectRender: PostPipeline['inspect'];
+      tablePoints: () => { x: number; y: number; type: 'ball' | 'pocket' }[];
       setLightfieldEnabled: typeof setLightfieldEnabled;
       lightfieldReady: boolean;
       setBounceEnabled: (on: boolean) => void;
@@ -210,6 +213,7 @@ class FeltAndBrassApp {
   private readonly elShotsText = document.getElementById('hud-shots-text')!;
   private readonly elPowerRail = document.querySelector<HTMLElement>('.power-rail')!;
   private readonly elPowerFill = document.getElementById('hud-power-fill')!;
+  private readonly strokePrompt = document.getElementById('stroke-prompt')!;
   private readonly elPowerPct = document.getElementById('hud-power-pct')!;
   private readonly elStatusHint = document.getElementById('hud-status-hint')!;
   private readonly elPowerPlaque = document.getElementById('power-plaque')!;
@@ -303,55 +307,62 @@ class FeltAndBrassApp {
   }
 
   private async loadParlorAssets(): Promise<void> {
+    const streetRequest = new AbortController();
     try {
       this.setLoading(6, 'Opening the parlor…');
-      const manifestRes = await fetch('./parlor_manifest.json');
-      const manifest = (await manifestRes.json()) as ParlorManifest;
+      const manifestLoad = fetch('./parlor_manifest.json').then(response => {
+        if (!response.ok) throw new Error(`Unable to load parlor manifest (${response.status})`);
+        return response.json() as Promise<ParlorManifest>;
+      });
 
       // Load the room, lightmaps and HDR data concurrently.
       const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
       const dracoLoader = new DRACOLoader();
       dracoLoader.setDecoderPath('./draco/');
+      // Each Draco worker owns a WASM heap. Keep room for the decoded textures.
+      if (TOUCH || navigator.hardwareConcurrency <= 4) dracoLoader.setWorkerLimit(2);
       const gltfLoader = new GLTFLoader();
       gltfLoader.setDRACOLoader(dracoLoader);
       // Report overlapping transfers together. Keep decode and shader warmup
       // separate so a cached room cannot make a slow sky appear to stall.
       const progress = { room: 0, lamps: 0, maps: 0, street: 0, field: 0 };
+      let shown = 6;
       const update = (part: keyof typeof progress, value: number) => {
-        if (progress[part] >= 1) return;
+        if (streetRequest.signal.aborted || progress[part] >= value) return;
         progress[part] = Math.min(value, 1);
         const { room, lamps, maps, street, field } = progress;
         const pct = Math.floor(6 + room * 20 + lamps * 4 + maps * 4 + street * 33 + field * 23);
+        if (pct <= shown) return;
+        shown = pct;
         this.setLoading(pct, `Setting the table · ${pct}%`);
       };
-      const transfer = (part: keyof typeof progress, estimate: number) =>
-        (e: ProgressEvent) => update(part, Math.min(0.96, e.loaded / (e.total || estimate)));
+      // Only the GLB and lightmaps depend on the manifest. Start the large
+      // panorama and reflection transfers on the first network round trip.
+      const streetLoad = fetch('./skies/parlor/cobblestone_street_night_4k.hdr', { signal: streetRequest.signal })
+        .then(response => readStreet(response, fraction => update('street', fraction)));
       const hdrLoad = loadRoomEnvironment()
         .then(hdr => { update('lamps', 1); return hdr; });
-      const streetLoad = new HDRLoader().loadAsync('./skies/parlor/cobblestone_street_night_4k.hdr', transfer('street', 28200000))
-        .then(hdr => { update('street', 1); return hdr; });
-      const lightmapLoad = loadCyclesLightMaps(manifest, maxAniso, (done, total) => update('maps', done / total));
       const lightfield = loadParlorLightfield().then(ready => { update('field', 1); return ready; });
-      const gltfLoad = gltfLoader.loadAsync(manifest.glb, transfer('room', 15900000))
-        .then(gltf => { update('room', 1); return gltf; });
-      // The first failure is handled below; this keeps a second one from being logged as unhandled.
-      void Promise.allSettled([hdrLoad, lightmapLoad, gltfLoad, streetLoad]);
+      // Release the decoder pool and GLTF parser cache as soon as the scene
+      // is available, even when the sky or probes are still streaming.
+      const roomLoad = manifestLoad
+        .then(manifest => gltfLoader.loadAsync(manifest.glb, e => {
+          update('room', Math.min(0.96, e.loaded / (e.total || 15900000)));
+        }))
+        .then(gltf => { update('room', 1); return gltf.scene; })
+        .finally(() => dracoLoader.dispose());
+      const lightmapLoad = manifestLoad.then(manifest =>
+        loadCyclesLightMaps(manifest, maxAniso, (done, total) => update('maps', done / total)));
+      const [manifest, parlorRoot, lightmaps, environment, street, ready] = await Promise.all([
+        manifestLoad, roomLoad, lightmapLoad, hdrLoad, streetLoad, lightfield,
+      ]);
 
       // The offline CubeUV atlas works even without float color attachments.
-      this.scene.environment = await hdrLoad;
-
-      // 2. Cycles HDR GI lightmaps
-      const lightmaps = await lightmapLoad;
-
-      // 3. Load Draco-compressed parlor.glb using local offline decoder!
-      const gltf = await gltfLoad;
-      const parlorRoot = gltf.scene;
+      this.scene.environment = environment;
       const { lampMeshes, windowMaterial, finishes } = applyCyclesLightmapsToParlor(parlorRoot, manifest, lightmaps);
       this.ballMatLib.setFinishes(finishes);
       this.cueRig.setFinishes(finishes);
-      const ready = await lightfield;
       if (window.__FELT__) window.__FELT__.lightfieldReady = ready;
-      const street = await streetLoad;
       const gl = this.renderer.getContext();
       prepareStreet(street, !!(gl.getExtension('EXT_color_buffer_float') ||
         gl.getExtension('EXT_color_buffer_half_float')), maxAniso);
@@ -359,7 +370,6 @@ class FeltAndBrassApp {
       else street.dispose();
       this.windowMaterial = windowMaterial;
       this.scene.add(parlorRoot);
-      dracoLoader.dispose();
 
       // 4. Calibrated live overhead Three.js shadow light + 3 crisp specular lamp point lights!
       this.setupLiveTableLighting(manifest);
@@ -383,6 +393,16 @@ class FeltAndBrassApp {
         this.needsRedraw = true;
       });
       this.camRig = new ParlorCameraRig(this.camera, lampMeshes);
+      const topBar = this.elHud.querySelector<HTMLElement>('.table-top')!;
+      const bottomBar = this.elHud.querySelector<HTMLElement>('.table-bottom')!;
+      // Only measure on layout changes. Desktop wrappers use display:contents.
+      const fit = new ResizeObserver(() => {
+        this.camRig.tableInsets = topBar.offsetHeight
+          ? { top: topBar.offsetHeight, bottom: bottomBar.offsetHeight } : null;
+        this.needsRedraw = true;
+      });
+      fit.observe(topBar);
+      fit.observe(bottomBar);
 
       this.syncBallMeshes(0);
       this.pointAimAtNearestBall();
@@ -401,6 +421,7 @@ class FeltAndBrassApp {
 
       requestAnimationFrame(this.loop);
     } catch (err) {
+      streetRequest.abort();
       loadingFailed(err);
     }
   }
@@ -479,7 +500,7 @@ class FeltAndBrassApp {
     setText(document.getElementById('match-score')!, `You ${game.player}  ·  ${game.ghost} Ghost`);
     setText(document.getElementById('match-goal')!, game.complete ?
       (game.player > game.ghost ? 'You beat the ghost!' : 'The ghost wins.') :
-      game.message || (game.placing ? TOUCH ? 'Ball in hand. Tap the cloth to place the white.' :
+      game.message || (game.placing ? TOUCH ? 'Tap to place the white.' :
       'Ball in hand. Click the cloth or use arrows. Enter to set.' :
       rolling ? 'Shot in play' : `Pot the ${names[game.next]}.`));
     setText(document.getElementById('match-rule')!, game.complete ? game.message : game.message ? '' :
@@ -563,7 +584,7 @@ class FeltAndBrassApp {
     this.topSpin = 0;
     this.sideSpin = 0;
     this.slowMoTimer = 0;
-    if (this.camRig) this.camRig.userWantsOverhead = false;
+    if (this.camRig) this.camRig.userWantsOverhead = TOUCH;
 
     this.clearBallVisuals();
     this.syncBallMeshes(0);
@@ -577,7 +598,7 @@ class FeltAndBrassApp {
     this.elEndOverlay.classList.add('hidden');
     if (!this.cleanCoverMode) this.elHud.classList.remove('hidden');
     this.elBtnCam.disabled = false;
-    this.elBtnCam.classList.remove('active');
+    this.elBtnCam.classList.toggle('active', TOUCH);
   }
 
   /** Turns the cue to the ball under the finger or pointer, or else to that spot on the table. */
@@ -663,6 +684,7 @@ class FeltAndBrassApp {
     }
 
     this.elHud.inert = true;
+    this.elRelicOverlay.scrollTop = 0;
     this.elRelicOverlay.classList.remove('hidden');
     container.querySelector('button')?.focus({ preventScroll: true });
   }
@@ -706,6 +728,7 @@ class FeltAndBrassApp {
     `;
 
     this.elHud.inert = true;
+    this.elEndOverlay.scrollTop = 0;
     this.elEndOverlay.classList.remove('hidden');
     document.getElementById('btn-play-again')!.focus({ preventScroll: true });
   }
@@ -978,7 +1001,7 @@ class FeltAndBrassApp {
   }
 
   private spawnCallout(text: string, worldX: number, worldZ: number, tone: 'gold' | 'cyan' | 'emerald' | 'crimson'): void {
-    if (this.cleanCoverMode) return;
+    if (this.cleanCoverMode || this.camRig.tableInsets) return;
     this.tmpVec.set(worldX, FELT_Y + 0.09, worldZ);
     this.tmpVec.project(this.camera);
 
@@ -1026,6 +1049,7 @@ class FeltAndBrassApp {
     }
     if (this.lastPips !== `${this.sim.shotsRemaining}`) {
       this.lastPips = `${this.sim.shotsRemaining}`;
+      this.elShotsPips.setAttribute('aria-label', `${this.lastPips} shots left`);
       [...this.elShotsPips.children].forEach((pip, i) => pip.classList.toggle('spent', i >= this.sim.shotsRemaining));
     }
     setText(this.elShotsText, this.sim.shotsRemaining === 1 ? '1 FINAL SHOT' : `${this.sim.shotsRemaining} SHOTS LEFT`);
@@ -1081,6 +1105,9 @@ class FeltAndBrassApp {
     else setLabel(this.elPowerPct, done ? 'SETTLED' : moving ? 'IN PLAY' : 'READY');
     setLabel(this.elStatusHint, prompt);
     this.elStatusHint.classList.toggle('scratch', scratchRisk);
+    setText(this.strokePrompt, moving ? 'In play' : done ? 'Complete' :
+      this.match?.placing ? 'Place cue' : scratchRisk ? 'Scratch' : pulling ? 'Release' : 'Pull on felt ↓');
+    this.elPowerPlaque.classList.toggle('pulling', pulling);
     this.updateCoach();
   }
 
@@ -1288,6 +1315,8 @@ class FeltAndBrassApp {
 
   private bindInputEvents(): void {
     window.addEventListener('resize', () => {
+      // Never release a pull measured against the previous orientation.
+      if (this.pointerId !== null || this.powerPointer !== null) this.cancelPullback();
       const pr = pixelRatio();
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();
@@ -1543,7 +1572,7 @@ class FeltAndBrassApp {
 
   private showMuteState(): void {
     const muted = this.audio.isMuted();
-    this.elBtnMute.textContent = muted ? 'MUTE' : 'SFX';
+    this.elBtnMute.querySelector('span')!.textContent = muted ? 'MUTE' : 'SFX';
     this.elBtnMute.classList.toggle('active', muted);
     this.elBtnMute.setAttribute('aria-pressed', String(muted));
   }
@@ -1554,7 +1583,23 @@ class FeltAndBrassApp {
     this.lastTime = null;
     this.elHud.inert = paused;
     this.elPauseOverlay.classList.toggle('hidden', !paused);
-    if (paused) document.getElementById('btn-resume')!.focus({ preventScroll: true });
+    if (paused) {
+      const info = document.getElementById('pause-context')!;
+      if (this.school.active) {
+        const { current, result, hints } = this.school;
+        info.textContent = result?.feedback ?? (hints ? current.goal + ' ' + current.tip : current.goal);
+      } else if (this.match) {
+        info.textContent = 'Pot 1, 2 and 3 in order. A miss or scratch loses the rack. First to three wins.';
+      } else {
+        const relics = this.sim.relics.map(id => RELIC_BY_ID[id].name);
+        info.textContent = [
+          this.elAnteLabel.textContent, this.elModeBadge.textContent,
+          `${this.elTotalScore.textContent} total`, this.elCoachRules.textContent, ...relics,
+        ].filter(Boolean).join(' · ');
+      }
+      this.elPauseOverlay.scrollTop = 0;
+      document.getElementById('btn-resume')!.focus({ preventScroll: true });
+    }
   }
 
   private processHeldKeys(dt: number): void {
@@ -1635,7 +1680,7 @@ class FeltAndBrassApp {
 
     // The browser retains the last presented canvas behind the HTML menus.
     // Keep time current but touch WebGL only to replace an invalidated image.
-    const frozen = this.isPaused || this.school.choosing;
+    const frozen = this.isPaused || this.school.choosing || (!this.isTitle && this.elHud.inert);
     if (frozen && !this.needsRedraw) return;
     this.needsRedraw = false;
 
@@ -1835,6 +1880,18 @@ class FeltAndBrassApp {
         }
       },
       inspectRender: this.post.inspect,
+      tablePoints: () => {
+        // Read-only screen coordinates for touch and obstruction checks.
+        const point = (x: number, y: number, z: number, type: 'ball' | 'pocket') => {
+          const ndc = new THREE.Vector3(x, y, z).project(this.camera);
+          return { x: (1 + ndc.x) * innerWidth / 2, y: (1 - ndc.y) * innerHeight / 2, type };
+        };
+        return [
+          ...POCKETS.map(p => point(p.x, FELT_Y, p.z, 'pocket')),
+          ...this.sim.balls.filter(b => !b.potted && !b.shattered)
+            .map(b => point(b.x, FELT_Y + b.radius, b.z, 'ball')),
+        ];
+      },
       setLightfieldEnabled,
       lightfieldReady: false,
       getBounceStats: () => this.bounce.stats(),

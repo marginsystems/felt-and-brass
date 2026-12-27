@@ -32,6 +32,9 @@ For **stop, follow and draw**, pot the numbered ball and leave the white inside 
 - Web Audio synthesizes the cue tip, rolling impacts, pocket drops, glass and combo chords.
 
 ## Controls
+
+On a phone, the table opens overhead. Rotate to play either way. Tap a ball to aim, drag sideways to adjust, then pull down on the felt and release. Slide back up to cancel. Use the white pad for spin and the arrows for fine aim. The table icon switches to the cue view. Pause shows the full drill tips, active relics and rack rules.
+
 | Action | Input |
 |---|---|
 | Aim | Click or tap a ball, drag sideways or use `A` / `D`. Hold `Shift` or use the on-screen fine aim arrows for small adjustments. |
@@ -50,7 +53,7 @@ npm run typecheck # Strict TypeScript check
 npm run build     # Production build in ./dist (base: './')
 ```
 
-The `?mute=1` launch option keeps sound off without writing a preference. Use this for browser checks. With Playwright and Chromium installed and `dist/` built, run `LIGHT=1 node scripts/visual.mjs`. Add `CHECK_PLAY=1` for gameplay and score checks, `MOBILE=1` for touch and rotation, or `LIMITED_GL=1` to disable float targets and hardware multisampling. Use a different `OUT` folder per run. Each run verifies muted launch before navigating.
+The `?mute=1` launch option keeps sound off without writing a preference. Use this for browser checks. With Playwright and Chromium installed and `dist/` built, run `LIGHT=1 node scripts/visual.mjs`. Add `CHECK_PLAY=1` for gameplay and score checks, `MOBILE=1` for touch and rotation, `MOBILE=1 SMALL_PHONE=1` for touch-only pots at 320 × 568 and 568 × 320 plus a full-power break, or `LIMITED_GL=1` to disable float targets and hardware multisampling. Use a different `OUT` folder per run. Each run verifies muted launch before navigating.
 
 For a GPU comparison on a Mergestorm NVIDIA box, use `LIGHT=1 MOBILE=1 PACING=1 SLOWDOWN=4 node scripts/visual.mjs`. The harness records frame intervals, main-thread submission time, draw calls and triangles across the whole frame. It uses the daily rack, so compare builds on the same day and machine. Chrome emulates a 390×844 touch screen at 2× pixel density. CPU slowdown does not emulate a phone GPU, memory pressure or thermal throttling. To check the separate HDR path on devices without multisampling, use `LIGHT=1 LIMITED_GL=hdr node scripts/visual.mjs`.
 

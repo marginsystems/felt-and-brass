@@ -16,6 +16,7 @@ export class ParlorCameraRig {
   private readonly lampMeshes: THREE.Object3D[];
 
   userWantsOverhead: boolean = false;
+  tableInsets: {top: number; bottom: number} | null = null;
   mode: CameraViewMode = 'title';
 
   private readonly curPos = new THREE.Vector3(-0.74, 0.988, 0.315);
@@ -117,11 +118,18 @@ export class ParlorCameraRig {
       const tall = aspect < 0.9;
       const w = window.innerWidth, h = window.innerHeight;
       const compact = h <= 560;
-      const left = state.training && !tall
+      // Only desktop has a left lesson column. With measured rows the
+      // entire lesson lives inside the top inset, even in landscape.
+      const left = !this.tableInsets && state.training && !tall
         ? (compact ? Math.max(h <= 340 ? 145 : 174, w * 0.24) + 10 : Math.min(302, w * 0.27) + 22)
         : 0;
-      const top = tall ? (state.training ? (compact ? 191 : 231) : 153) : compact ? 56 : state.training ? 70 : 140;
-      const bottom = tall ? (compact ? 116 : 169) : compact ? (h <= 340 ? 61 : 72) : 131;
+      // Keep short-screen estimates until the first layout measurement.
+      const top = this.tableInsets?.top ?? (tall
+        ? (state.training ? (compact ? 191 : 231) : 153)
+        : (compact ? 56 : state.training ? 70 : 140));
+      const bottom = this.tableInsets?.bottom ?? (tall
+        ? (compact ? 116 : 169)
+        : (compact ? (h <= 340 ? 61 : 72) : 131));
       shiftX = left * 0.5;
       shiftY = (top - bottom) * 0.5;
       const verticalSpan = Math.max(
@@ -168,8 +176,8 @@ export class ParlorCameraRig {
         const nearDepth = distance - 1.45 * forward - 0.06;
         const nearExtent = (1.45 * down + 0.06) / nearDepth;
         const farExtent = (1.45 * down + 0.06) / (distance + 1.45 * forward - 0.06);
-        const top = state.training ? 231 : 162;
-        const bottom = 107;
+        const top = this.tableInsets?.top ?? (state.training ? 231 : 162);
+        const bottom = this.tableInsets?.bottom ?? 107;
         const height = Math.max(innerHeight - top - bottom, innerHeight * 0.36);
         const tangent = Math.max(0.82 / (nearDepth * this.camera.aspect),
           (nearExtent + farExtent) * innerHeight / (2 * height));

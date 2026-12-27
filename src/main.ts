@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { readStreet } from './loading/street.ts';
+import { openPhoneFiles, PHONE_FILES, type PhoneFiles } from './loading/phone.ts';
 
 import { REMIX } from './remix.config.ts';
 import { BilliardsSim, type BallState, type SimEvent } from './sim/billiards-sim.ts';
@@ -15,7 +16,8 @@ import { frameSeconds, turnToward } from './sim/steady.ts';
 
 import { ParlorAudio } from './audio/parlor-audio.ts';
 import { prepareStreet } from './render/window-shader.ts';
-import { loadRoomEnvironment } from './render/room-environment.ts';
+import { loadRoomEnvironment, phoneEnvironment } from './render/room-environment.ts';
+import { compactShadowMap, phonePixelRatio } from './render/phone-budget.ts';
 import { ContactShadows } from './render/contact-shadows.ts';
 import { RoomVisibility } from './render/room-visibility.ts';
 import { ShadowCache } from './render/shadow-cache.ts';
@@ -53,7 +55,12 @@ const MUTE_KEY = 'felt-and-brass.muted';
 const BEST_KEY = 'felt-and-brass.best-run';
 const SHOT_KEY = 'felt-and-brass.has-shot';
 const TOUCH = window.matchMedia('(pointer: coarse)').matches;
-const pixelRatio = () => window.devicePixelRatio || 1;
+// Phones and tablets load public/phone/ and draw into smaller buffers. An iPad with a
+// trackpad reports a fine pointer. No Mac has touch points.
+const HANDHELD = TOUCH || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const pixelRatio = () => HANDHELD
+  ? phonePixelRatio(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1)
+  : window.devicePixelRatio || 1;
 // A silent QA launch survives reloads without changing anyone's stored preference.
 const silentLaunch = new URLSearchParams(location.search).get('mute') === '1';
 
@@ -140,7 +147,7 @@ class FeltAndBrassApp {
 
   private readonly audio = new ParlorAudio();
   private readonly reflections = new BallReflections();
-  private readonly ballMatLib = new BallMaterialLibrary();
+  private readonly ballMatLib = new BallMaterialLibrary(HANDHELD);
   private readonly contacts = new ContactShadows(this.ballMatLib.createContactShadowTexture());
   private readonly detail = new BallDetail();
   private numbered!: NumberedBalls;
@@ -159,6 +166,7 @@ class FeltAndBrassApp {
   private readonly listenerAbort = new AbortController();
   private streetRequest: AbortController | null = null;
   private dracoLoader: DRACOLoader | null = null;
+  private phoneFiles: PhoneFiles | null = null;
   private layoutObserver: ResizeObserver | null = null;
 
   private vfx!: ParlorVfxSystem;
@@ -269,7 +277,7 @@ class FeltAndBrassApp {
 
     this.scene.background = new THREE.Color(0x070c0a);
     this.camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.05, 40);
-    this.post = createPostPipeline(this.renderer, this.scene, this.camera);
+    this.post = createPostPipeline(this.renderer, this.scene, this.camera, HANDHELD);
 
     this.scene.add(this.ballsGroup);
     this.scene.add(this.cueRig.group, this.marks);
@@ -353,6 +361,8 @@ class FeltAndBrassApp {
     this.streetRequest = null;
     this.dracoLoader?.dispose();
     this.dracoLoader = null;
+    this.phoneFiles?.dispose();
+    this.phoneFiles = null;
     this.resetControls();
     this.lastTime = null;
     this.ballVisuals.clear();
@@ -384,7 +394,7 @@ class FeltAndBrassApp {
     let dracoLoader: DRACOLoader | null = null;
     let loadedRoot: THREE.Object3D | null = null;
     let loadedEnv: THREE.DataTexture | null = null;
-    let loadedStreet: THREE.DataTexture | null = null;
+    let loadedStreet: THREE.Texture | null = null;
     let loadedMaps: Record<string, THREE.Texture> | null = null;
     const disposePendingLoads = () => {
       const seen = createDisposeTracker();
@@ -406,6 +416,15 @@ class FeltAndBrassApp {
         return response.json() as Promise<ParlorManifest>;
       });
 
+      // The room and lightmaps report a failed manifest. They wait for it further down.
+      manifestLoad.catch(() => {});
+      const phone = HANDHELD ? await openPhoneFiles(this.renderer, streetRequest.signal) : null;
+      if (this.lifecycle.disposed) {
+        phone?.dispose();
+        return;
+      }
+      this.phoneFiles = phone;
+
       // Load the room, lightmaps and HDR data concurrently.
       const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
       dracoLoader = new DRACOLoader();
@@ -415,6 +434,7 @@ class FeltAndBrassApp {
       if (TOUCH || navigator.hardwareConcurrency <= 4) dracoLoader.setWorkerLimit(2);
       const gltfLoader = new GLTFLoader();
       gltfLoader.setDRACOLoader(dracoLoader);
+      if (phone) gltfLoader.setKTX2Loader(phone.ktx2);
       // Report overlapping transfers together. Keep decode and shader warmup
       // separate so a cached room cannot make a slow sky appear to stall.
       const progress = { room: 0, lamps: 0, maps: 0, street: 0, field: 0 };
@@ -423,21 +443,27 @@ class FeltAndBrassApp {
         if (streetRequest.signal.aborted || progress[part] >= value) return;
         progress[part] = Math.min(value, 1);
         const { room, lamps, maps, street, field } = progress;
-        const pct = Math.floor(6 + room * 20 + lamps * 4 + maps * 4 + street * 33 + field * 23);
+        const pct = Math.floor(6 + (phone
+          ? room * 50 + lamps * 4 + maps * 12 + street * 7 + field * 11
+          : room * 20 + lamps * 4 + maps * 4 + street * 33 + field * 23));
         if (pct <= shown) return;
         shown = pct;
         this.setLoading(pct, `Setting the table · ${pct}%`);
       };
       // Only the GLB and lightmaps depend on the manifest. Start the large
       // panorama and reflection transfers on the first network round trip.
-      const streetLoad = fetch('./skies/parlor/cobblestone_street_night_4k.hdr', { signal: streetRequest.signal })
-        .then(response => readStreet(response, fraction => update('street', fraction)))
+      const streetLoad = (phone
+        ? phone.load(PHONE_FILES.street, fraction => update('street', fraction))
+        : fetch('./skies/parlor/cobblestone_street_night_4k.hdr', { signal: streetRequest.signal })
+          .then(response => readStreet(response, fraction => update('street', fraction))))
         .then(tex => {
           if (this.lifecycle.disposed) tex.dispose();
           else loadedStreet = tex;
           return tex;
         });
-      const hdrLoad = loadRoomEnvironment(streetRequest.signal)
+      const hdrLoad = (phone
+        ? phone.load(PHONE_FILES.roomLight).then(phoneEnvironment)
+        : loadRoomEnvironment(streetRequest.signal))
         .then(hdr => {
           if (this.lifecycle.disposed) hdr.dispose();
           else {
@@ -446,12 +472,13 @@ class FeltAndBrassApp {
           }
           return hdr;
         });
-      const lightfield = loadParlorLightfield(streetRequest.signal).then(ready => { update('field', 1); return ready; });
+      const lightfield = loadParlorLightfield(streetRequest.signal,
+        phone ? () => phone.load(PHONE_FILES.reflections) : undefined).then(ready => { update('field', 1); return ready; });
       // Release the decoder pool and GLTF parser cache as soon as the scene
       // is available, even when the sky or probes are still streaming.
       const activeDraco = dracoLoader;
       const roomLoad = manifestLoad
-        .then(manifest => gltfLoader.loadAsync(manifest.glb, e => {
+        .then(manifest => gltfLoader.loadAsync(phone ? PHONE_FILES.room : manifest.glb, e => {
           update('room', Math.min(0.96, e.loaded / (e.total || 15900000)));
         }))
         .then(gltf => {
@@ -467,7 +494,8 @@ class FeltAndBrassApp {
           if (this.dracoLoader === activeDraco) this.dracoLoader = null;
         });
       const lightmapLoad = manifestLoad
-        .then(manifest => loadCyclesLightMaps(manifest, maxAniso, (done, total) => update('maps', done / total)))
+        .then(manifest => loadCyclesLightMaps(manifest, maxAniso, (done, total) => update('maps', done / total),
+          phone ? { files: PHONE_FILES.lightmaps, load: url => phone.load(url) } : undefined))
         .then(maps => {
           if (this.lifecycle.disposed) {
             const seen = createDisposeTracker();
@@ -481,6 +509,9 @@ class FeltAndBrassApp {
         manifestLoad, roomLoad, lightmapLoad, hdrLoad, streetLoad, lightfield,
       ]);
 
+      phone?.dispose();
+      this.phoneFiles = null;
+
       if (this.lifecycle.disposed) {
         disposePendingLoads();
         disposeParlorLightfield();
@@ -490,7 +521,7 @@ class FeltAndBrassApp {
       // The offline CubeUV atlas works even without float color attachments.
       this.scene.environment = environment;
       loadedEnv = null;
-      const { lampMeshes, windowMaterial, finishes } = applyCyclesLightmapsToParlor(parlorRoot, manifest, lightmaps);
+      const { lampMeshes, windowMaterial, finishes } = applyCyclesLightmapsToParlor(parlorRoot, manifest, lightmaps, !!phone);
       loadedMaps = null;
       this.ballMatLib.setFinishes(finishes);
       const resin = this.ballMatLib.getMaterial('solid');
@@ -500,8 +531,10 @@ class FeltAndBrassApp {
       this.cueRig.setFinishes(finishes);
       if (window.__FELT__) window.__FELT__.lightfieldReady = ready;
       const gl = this.renderer.getContext();
-      prepareStreet(street, !!(gl.getExtension('EXT_color_buffer_float') ||
-        gl.getExtension('EXT_color_buffer_half_float')), maxAniso);
+      if (!phone && street instanceof THREE.DataTexture) {
+        prepareStreet(street, !!(gl.getExtension('EXT_color_buffer_float') ||
+          gl.getExtension('EXT_color_buffer_half_float')), maxAniso);
+      } else street.anisotropy = Math.min(maxAniso, 16);
       if (windowMaterial) windowMaterial.uniforms.uStreet.value = street;
       else street.dispose();
       loadedStreet = null;
@@ -583,6 +616,8 @@ class FeltAndBrassApp {
         dracoLoader.dispose();
         this.dracoLoader = null;
       }
+      this.phoneFiles?.dispose();
+      this.phoneFiles = null;
     }
   }
 
@@ -602,6 +637,7 @@ class FeltAndBrassApp {
     keyLight.shadow.bias = -0.0004;
     keyLight.shadow.normalBias = 0.0014;
     keyLight.shadow.radius = 2.5;
+    if (HANDHELD) keyLight.shadow.map = compactShadowMap(keyLight.shadow);
     this.scene.add(keyLight);
     this.scene.add(keyLight.target);
 

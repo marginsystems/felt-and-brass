@@ -15,10 +15,11 @@ function createCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRendering
   return [canvas, ctx];
 }
 
-/** Draw vector marks in 2:1 longitude/latitude coordinates at a full 1K per axis. */
-function sphereCanvas(): [HTMLCanvasElement, CanvasRenderingContext2D] {
-  const [c, ctx] = createCanvas(1024, 1024);
-  ctx.scale(2, 4);
+/** Draw vector marks in 2:1 longitude/latitude coordinates at a full 1K per axis.
+ * Phones take 512 rows, the same pixel density as along the equator. */
+function sphereCanvas(phone: boolean): [HTMLCanvasElement, CanvasRenderingContext2D] {
+  const [c, ctx] = createCanvas(1024, phone ? 512 : 1024);
+  ctx.scale(2, phone ? 2 : 4);
   return [c, ctx];
 }
 
@@ -88,8 +89,8 @@ function drawNumberBadge(
   ctx.restore();
 }
 
-function buildCueTexture(): THREE.CanvasTexture {
-  const [c, ctx] = sphereCanvas();
+function buildCueTexture(phone: boolean): THREE.CanvasTexture {
+  const [c, ctx] = sphereCanvas(phone);
   ctx.fillStyle = IVORY;
   ctx.fillRect(0, 0, 512, 256);
 
@@ -107,11 +108,14 @@ function buildCueTexture(): THREE.CanvasTexture {
   return finalizeTexture(c, true);
 }
 
-/** One 1K paint atlas for every numbered ball. */
-function buildNumbers(): THREE.CanvasTexture {
-  const [c, ctx] = createCanvas(1024, 1024);
+/** One 1K paint atlas for every numbered ball. At 512 a badge still has more pixels than
+ * the largest one a phone shows. */
+function buildNumbers(phone: boolean): THREE.CanvasTexture {
+  const size = phone ? 512 : 1024;
+  const [c, ctx] = createCanvas(size, size);
+  if (phone) ctx.scale(0.5, 0.5);
   ctx.fillStyle = IVORY;
-  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.fillRect(0, 0, 1024, 1024);
   for (let i = 0; i < 15; ++i) {
     drawNumberBadge(ctx, (i % 4 + 0.5) * 256, (Math.floor(i / 4) + 0.5) * 256, 94, String(i + 1));
   }
@@ -155,8 +159,8 @@ function paintNumbers(mat: THREE.MeshPhysicalMaterial, numbers: THREE.Texture) {
   };
 }
 
-function buildIron8Texture(): THREE.CanvasTexture {
-  const [c, ctx] = sphereCanvas();
+function buildIron8Texture(phone: boolean): THREE.CanvasTexture {
+  const [c, ctx] = sphereCanvas(phone);
   ctx.fillStyle = '#25282e';
   ctx.fillRect(0, 0, 512, 256);
 
@@ -185,8 +189,8 @@ function buildIron8Texture(): THREE.CanvasTexture {
   return finalizeTexture(c, true);
 }
 
-function buildGoldBullionTexture(): THREE.CanvasTexture {
-  const [c, ctx] = sphereCanvas();
+function buildGoldBullionTexture(phone: boolean): THREE.CanvasTexture {
+  const [c, ctx] = sphereCanvas(phone);
   ctx.fillStyle = '#f9c95b';
   ctx.fillRect(0, 0, 512, 256);
 
@@ -207,8 +211,8 @@ function buildGoldBullionTexture(): THREE.CanvasTexture {
   return finalizeTexture(c, true);
 }
 
-function buildMagnetTexture(): THREE.CanvasTexture {
-  const [c, ctx] = sphereCanvas();
+function buildMagnetTexture(phone: boolean): THREE.CanvasTexture {
+  const [c, ctx] = sphereCanvas(phone);
   // Deep anodized cobalt + warm brushed copper poles
   ctx.fillStyle = '#1b3564';
   ctx.fillRect(0, 0, 512, 256);
@@ -232,9 +236,9 @@ function buildMagnetTexture(): THREE.CanvasTexture {
   return finalizeTexture(c, true);
 }
 
-function buildObsidianTextures(): { map: THREE.CanvasTexture; emissiveMap: THREE.CanvasTexture } {
-  const [c, ctx] = sphereCanvas();
-  const [ec, ectx] = sphereCanvas();
+function buildObsidianTextures(phone: boolean): { map: THREE.CanvasTexture; emissiveMap: THREE.CanvasTexture } {
+  const [c, ctx] = sphereCanvas(phone);
+  const [ec, ectx] = sphereCanvas(phone);
 
   ctx.fillStyle = '#141116';
   ctx.fillRect(0, 0, 512, 256);
@@ -269,9 +273,16 @@ function buildObsidianTextures(): { map: THREE.CanvasTexture; emissiveMap: THREE
 
 export class BallMaterialLibrary {
   private readonly cache = new Map<string, THREE.Material>();
-  private readonly numbers = buildNumbers();
-  private readonly ownTextures = new Set<THREE.Texture>([this.numbers]);
+  private readonly phone: boolean;
+  private readonly numbers: THREE.CanvasTexture;
+  private readonly ownTextures = new Set<THREE.Texture>();
   private finishes: Finishes = { anisotropy: 1 };
+
+  constructor(phone = false) {
+    this.phone = phone;
+    this.numbers = buildNumbers(phone);
+    this.ownTextures.add(this.numbers);
+  }
 
   setFinishes(finishes: Finishes): void {
     this.finishes = finishes;
@@ -286,7 +297,7 @@ export class BallMaterialLibrary {
     let mat: THREE.MeshPhysicalMaterial;
     if (kind === 'cue' || kind === 'solid' || kind === 'stripe') {
       mat = new THREE.MeshPhysicalMaterial({
-        map: kind === 'cue' ? buildCueTexture() : null,
+        map: kind === 'cue' ? buildCueTexture(this.phone) : null,
         roughness: 0.14,
         metalness: 0.0,
         clearcoat: 0.86,
@@ -296,7 +307,7 @@ export class BallMaterialLibrary {
       if (kind !== 'cue') paintNumbers(mat, this.numbers);
     } else if (kind === 'iron8') {
       mat = new THREE.MeshPhysicalMaterial({
-        map: buildIron8Texture(),
+        map: buildIron8Texture(this.phone),
         roughness: 0.55,
         metalness: 0.84,
         clearcoat: 0.25,
@@ -305,7 +316,7 @@ export class BallMaterialLibrary {
       });
     } else if (kind === 'gold') {
       mat = new THREE.MeshPhysicalMaterial({
-        map: buildGoldBullionTexture(),
+        map: buildGoldBullionTexture(this.phone),
         roughness: 0.21,
         metalness: 0.94,
         clearcoat: 0.65,
@@ -329,7 +340,7 @@ export class BallMaterialLibrary {
       });
     } else if (kind === 'magnet') {
       mat = new THREE.MeshPhysicalMaterial({
-        map: buildMagnetTexture(),
+        map: buildMagnetTexture(this.phone),
         emissive: new THREE.Color(0x164488),
         emissiveIntensity: 0.28,
         roughness: 0.24,
@@ -340,7 +351,7 @@ export class BallMaterialLibrary {
       });
     } else if (kind === 'obsidian') {
       mat = new THREE.MeshPhysicalMaterial({
-        ...buildObsidianTextures(),
+        ...buildObsidianTextures(this.phone),
         emissive: new THREE.Color(0xff7218),
         emissiveIntensity: 1.85,
         roughness: 0.20,

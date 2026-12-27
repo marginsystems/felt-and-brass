@@ -351,6 +351,7 @@ export function createPostPipeline(
   renderer: THREE.WebGLRenderer,
   scene: THREE.Scene,
   camera: THREE.PerspectiveCamera,
+  phone = false,
 ): PostPipeline {
   const pixelRatio = renderer.getPixelRatio();
   const w = Math.max(2, Math.floor(window.innerWidth * pixelRatio));
@@ -358,11 +359,19 @@ export function createPostPipeline(
 
   // Adapt the rendering kit's attachment test to Three r186 and our lens pipeline.
   const gl = renderer.getContext() as WebGL2RenderingContext;
-  const hdr = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+  const float = !!gl.getExtension('EXT_color_buffer_float');
+  const hdr = float || !!gl.getExtension('EXT_color_buffer_half_float');
   const colorFormat = hdr ? gl.RGBA16F : gl.RGBA8;
   const colorType = hdr ? THREE.HalfFloatType : THREE.UnsignedByteType;
-  const samples = [colorFormat, gl.DEPTH_COMPONENT24].every(format =>
-    gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES).includes(4)) ? 4 : 0;
+  const multisampled = (format: number) =>
+    !!gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES)?.includes(4);
+  const samples = [colorFormat, gl.DEPTH_COMPONENT24].every(multisampled) ? 4 : 0;
+  // Nothing reads the alpha of the scene. Without it HDR color takes four bytes
+  // instead of eight, times four samples, and the film curve hides the shorter mantissa.
+  const packed = phone && float && samples > 0 && multisampled(gl.R11F_G11F_B10F);
+  const color = packed
+    ? { type: THREE.UnsignedInt101111Type, format: THREE.RGBFormat }
+    : { type: colorType, format: THREE.RGBAFormat };
   const limit = Math.min(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), gl.getParameter(gl.MAX_TEXTURE_SIZE));
   const sampleScale = (width: number, height: number) =>
     !samples && 2 * Math.max(width, height) <= limit ? 2 : 1;
@@ -374,7 +383,7 @@ export function createPostPipeline(
   const sceneRT = new THREE.WebGLRenderTarget(w * scale, h * scale, {
     samples,
     resolveDepthBuffer: true,
-    type: colorType,
+    ...color,
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
     depthBuffer: true,
@@ -382,7 +391,7 @@ export function createPostPipeline(
   });
 
   const focused = new THREE.WebGLRenderTarget(w, h, {
-    type: colorType,
+    ...color,
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
     depthBuffer: false,
@@ -393,6 +402,13 @@ export function createPostPipeline(
   // Crisp selective HDR specular halation ONLY on hot lamp bulbs & crystal shatters — zero brass flare washout!
   // UnrealBloomPass allocates its own half-float buffers, independent of the scene.
   const bloomPass = hdr ? new LensBloom(new THREE.Vector2(w, h), 0.10, 0.30, 1.95) : null;
+  if (packed && bloomPass) {
+    const { renderTargetBright, renderTargetsHorizontal, renderTargetsVertical } = bloomPass;
+    for (const target of [renderTargetBright, ...renderTargetsHorizontal, ...renderTargetsVertical]) {
+      target.texture.type = color.type;
+      target.texture.format = color.format;
+    }
+  }
   // Three r186 SMAA also allocates two half-float intermediate targets.
   const edgePass = samples ? null : hdr ? new SMAAPass() : new FXAAPass();
   if (edgePass instanceof FXAAPass) {

@@ -31,10 +31,40 @@ const uniforms = {
   uReflectionCounts: { value: new THREE.Vector2(...reflections.counts) },
 };
 
-export function createTableTextures(hemispheres: ArrayBuffer, atlas: ArrayBuffer) {
+function createIrradiance(hemispheres: ArrayBuffer): THREE.Data3DTexture {
   const [x, y, z] = TABLE_PROBES.counts;
   // Eight stacked volumes, RGBA16F each. X fastest, then Y and Z.
   if (hemispheres.byteLength !== x * y * z * 8 * 8) throw new Error('Invalid tabletop probe data');
+  const diffuse = new THREE.Data3DTexture(new Uint16Array(hemispheres), x, y, z * 8);
+  diffuse.name = 'Parlor irradiance';
+  diffuse.type = THREE.HalfFloatType;
+  diffuse.magFilter = diffuse.minFilter = THREE.LinearFilter;
+  diffuse.needsUpdate = true;
+  return diffuse;
+}
+
+function asReflections(specular: THREE.DataTexture): THREE.DataTexture {
+  specular.name = 'Parlor GGX reflections';
+  specular.magFilter = THREE.LinearFilter;
+  specular.minFilter = THREE.LinearMipmapLinearFilter;
+  specular.needsUpdate = true;
+  return specular;
+}
+
+/** The phone atlas has every roughness level except the sharpest, which only a ball wider
+ * than a phone screen would show. The shader follows the size of one capture. */
+export const PHONE_TILE = TABLE_PROBES.reflections.tile / 2;
+export function phoneReflections(texture: THREE.Texture): THREE.DataTexture {
+  const size = PHONE_TILE * reflections.columns;
+  if (!(texture instanceof THREE.DataTexture) || texture.image.width !== size || texture.image.height !== size ||
+      texture.type !== THREE.UnsignedInt5999Type || texture.mipmaps.length !== Math.log2(PHONE_TILE) - 1) {
+    throw new Error('Invalid phone reflection atlas');
+  }
+  return asReflections(texture);
+}
+
+export function createTableTextures(hemispheres: ArrayBuffer, atlas: ArrayBuffer) {
+  const diffuse = createIrradiance(hemispheres);
   const mipmaps = [];
   let offset = 0;
   for (let tile: number = reflections.tile; tile >= 4; tile /= 2) {
@@ -45,25 +75,17 @@ export function createTableTextures(hemispheres: ArrayBuffer, atlas: ArrayBuffer
     offset += bytes;
   }
   if (atlas.byteLength !== offset) throw new Error('Invalid reflection atlas size');
-  const diffuse = new THREE.Data3DTexture(new Uint16Array(hemispheres), x, y, z * 8);
-  diffuse.name = 'Parlor irradiance';
-  diffuse.type = THREE.HalfFloatType;
-  diffuse.magFilter = diffuse.minFilter = THREE.LinearFilter;
-  diffuse.needsUpdate = true;
   // RGB9_E5 stores linear HDR in a filterable WebGL2 core format.
   const level = mipmaps[0];
   const specular = new THREE.DataTexture(
     level.data, level.width, level.height, THREE.RGBFormat, THREE.UnsignedInt5999Type,
   );
-  specular.name = 'Parlor GGX reflections';
   specular.mipmaps = mipmaps;
-  specular.magFilter = THREE.LinearFilter;
-  specular.minFilter = THREE.LinearMipmapLinearFilter;
-  specular.needsUpdate = true;
-  return { diffuse, specular };
+  return { diffuse, specular: asReflections(specular) };
 }
 
 let pending: Promise<boolean> | null = null;
+let captureSize: number = reflections.tile;
 const enabled = new THREE.Vector2(1, 1);
 
 export function setLightfieldEnabled(diffuse: boolean, specular = diffuse): void {
@@ -86,13 +108,23 @@ async function binary(name: string, signal?: AbortSignal) {
   return response.arrayBuffer();
 }
 
-/** Shared by all dynamic materials. Keep the room HDR and legacy volume if a file is unavailable. */
-export function loadParlorLightfield(signal?: AbortSignal): Promise<boolean> {
+/** Shared by all dynamic materials. Keep the room HDR and legacy volume if a file is unavailable.
+ * Materials compile after this settles, so the shader matches the atlas that was requested. */
+export function loadParlorLightfield(signal?: AbortSignal, phoneAtlas?: () => Promise<THREE.Texture>): Promise<boolean> {
   if (pending) return pending;
-  const request: Promise<boolean> = Promise.all([binary('diffuse', signal), binary('reflections', signal)])
-    .then(([probes, atlas]) => {
-      if (pending !== request) return false;
-      const { diffuse, specular } = createTableTextures(probes, atlas);
+  captureSize = phoneAtlas ? PHONE_TILE : reflections.tile;
+  const textures = phoneAtlas
+    ? Promise.all([binary('diffuse', signal), phoneAtlas()])
+      .then(([probes, atlas]) => ({ diffuse: createIrradiance(probes), specular: phoneReflections(atlas) }))
+    : Promise.all([binary('diffuse', signal), binary('reflections', signal)])
+      .then(([probes, atlas]) => createTableTextures(probes, atlas));
+  const request: Promise<boolean> = textures
+    .then(({ diffuse, specular }) => {
+      if (pending !== request) {
+        diffuse.dispose();
+        specular.dispose();
+        return false;
+      }
       uniforms.uParlorProbes.value = diffuse;
       uniforms.uParlorReflections.value = specular;
       uniforms.uFieldWeights.value.copy(enabled);
@@ -111,7 +143,7 @@ export function loadParlorLightfield(signal?: AbortSignal): Promise<boolean> {
   return request;
 }
 
-const fieldHeader = /* glsl */ `
+const fieldHeader = (tile: number) => /* glsl */ `
 uniform highp sampler3D uParlorProbes;
 uniform highp sampler2D uParlorReflections;
 uniform vec3 uFieldOrigin, uFieldSpacing, uFieldCounts, uReflectionOrigin;
@@ -169,7 +201,7 @@ vec3 tableReflection(vec3 p, vec3 n, vec3 viewDir, float roughness) {
   // Broaden subpixel highlights as seen on the ball's curved silhouette.
   float footprint = max(length(dFdx(ray)), length(dFdy(ray)));
   float alpha = max(max(roughness * roughness, 0.2 * footprint), 1e-5);
-  const float tileSize = ${reflections.tile.toFixed(1)};
+  const float tileSize = ${tile.toFixed(1)};
   float lod = clamp(log2(alpha * tileSize / 1.25), 0., log2(tileSize / 4.));
   float pad = 0.5 * exp2(ceil(lod)) / tileSize;
   vec3 a = tableTap(lo, hit, lod, pad);
@@ -217,7 +249,7 @@ export function patchLightfieldShader(shader: BounceShaderTarget, legacyBody: st
   }
   Object.assign(shader.uniforms, uniforms);
   shader.fragmentShader = shader.fragmentShader
-    .replace('#include <common>', '#include <common>\n' + fieldHeader)
+    .replace('#include <common>', '#include <common>\n' + fieldHeader(captureSize))
     .replace(anchor, anchor + '\n' + fieldBody)
     .replace(legacyBody, legacyBody.replaceAll('uBounceStrength', 'legacyPower'));
 }

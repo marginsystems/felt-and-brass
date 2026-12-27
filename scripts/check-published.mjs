@@ -26,8 +26,14 @@ export async function checkPublished(page, out) {
   console.log('Script',js);
   assert.ok(js && assets.get(js) === 200);
   if (process.env.BUNDLE) assert.ok(js.endsWith('/'+process.env.BUNDLE));
-  for (const path of ['models/parlor.glb','hdr/room-pmrem.bin','lightfield/diffuse.bin','lightfield/reflections.bin',
-    'skies/parlor/cobblestone_street_night_4k.hdr','textures/lm_table.webp','textures/lm_arch.webp','textures/lm_props.webp']) {
+  // The same rule as HANDHELD in src/main.ts.
+  const phone = await frame.evaluate(() => matchMedia('(pointer: coarse)').matches ||
+    navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  for (const path of phone
+    ? ['lightfield/diffuse.bin', ...['parlor.glb','room-light.ktx2','reflections.ktx2','street.ktx2',
+      'lm_table.ktx2','lm_arch.ktx2','lm_props.ktx2'].map(name => 'phone/' + name)]
+    : ['models/parlor.glb','hdr/room-pmrem.bin','lightfield/diffuse.bin','lightfield/reflections.bin',
+      'skies/parlor/cobblestone_street_night_4k.hdr','textures/lm_table.webp','textures/lm_arch.webp','textures/lm_props.webp']) {
     assert.equal(assets.get(src+path), 200, path);
   }
   const info = await frame.evaluate(() => ({

@@ -1,0 +1,20 @@
+{
+  "sources": {
+    "public/models/parlor.glb": "a45384bf828555a7fc9c06575be1c2268587c3ec03fe4f392a37a22138e73d9b",
+    "public/textures/lm_table.webp": "af3650bc248d175ee24232bcc8e091239a9831dd097ea9704fbc7574d99621d4",
+    "public/textures/lm_arch.webp": "1de47a5ff7a908d23ce63d586b815c6aa72448bdb88987523a07f571ab08dbd0",
+    "public/textures/lm_props.webp": "9069a0bae9244b30ff8384fccad838859cce493055ff52950cf9706a54c472d8",
+    "public/lightfield/reflections.bin": "aae16283e454626f6ae40828e16ba0c219f2bcf162ef6bc6930bc7b1a4330692",
+    "public/hdr/room-pmrem.bin": "dd0f37b4c4c0f7b79133b1bc968691e6f4925793abc4bd8fefa54bbbe7e1afe7",
+    "public/skies/parlor/cobblestone_street_night_4k.hdr": "74b6d68b472e4ce0f6c0bad0c8384ffea1fe003f2cd2db859a71354915cde32c"
+  },
+  "files": {
+    "public/phone/parlor.glb": "2e271c2b2b1381c5275f4f6cc66f005c979ab004e9b9ed4073637962321cd67d",
+    "public/phone/lm_table.ktx2": "e2117ad6ef5e9fb90feb099c09d520507de69b7ea1dbe8e28f85ea1a251f9f6b",
+    "public/phone/lm_arch.ktx2": "ad37fa0d6c09ea8d3e807e079ac45b01c3a52a28f0f5c0b8d5d061073114223d",
+    "public/phone/lm_props.ktx2": "c6dda4a8030e2e3da90aad66dfc3662fea0a2ab9689e6354ccd06fa44fce81d3",
+    "public/phone/reflections.ktx2": "4d2bcd002c01e6b6f606c8d44c44d1dc8f282841ee40a58222b7c57ea150f33e",
+    "public/phone/room-light.ktx2": "bfb7fb1f7777ec11aafd313626cc2112109ba750f6465854443cbffb36bc7a73",
+    "public/phone/street.ktx2": "ddac3d53e5d5e9d2eb1415b73ecfe3e7456f26b061424a8ce92fa5d34abe8a7c"
+  }
+}

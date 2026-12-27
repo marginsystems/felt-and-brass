@@ -39,6 +39,10 @@ try {
     ? {viewport, isMobile:true, hasTouch:true, deviceScaleFactor:Number(process.env.DPR || 2)}
     : {viewport:{width:1366,height:768}});
   page.setDefaultTimeout(100000);
+  // On Linux, KTX2Loader avoids the ASTC and ETC2 textures that phones use and picks BC7,
+  // which a software renderer decodes again for every pixel. Take the phone's path.
+  if (process.env.MOBILE) await page.addInitScript(() =>
+    Object.defineProperty(Navigator.prototype, 'platform', {get: () => 'iPhone'}));
   page.on('pageerror',e=>{ errors.push(e.message); console.error(e.message); });
   page.on('console',msg=>{
     if (process.env.CHECK_FALLBACK && msg.location().url.includes('/lightfield/') && msg.text().includes('404')) return;

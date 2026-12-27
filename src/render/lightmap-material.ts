@@ -170,15 +170,16 @@ export async function loadCyclesLightMaps(
   manifest: ParlorManifest,
   maxAnisotropy: number,
   onProgress?: (loaded: number, total: number) => void,
+  phone?: { files: Record<string, string>; load: (url: string) => Promise<THREE.Texture> },
 ): Promise<Record<string, THREE.Texture>> {
   const loader = new THREE.TextureLoader();
-  const entries = Object.entries(manifest.lightmaps);
+  const entries = Object.entries(phone?.files ?? manifest.lightmaps);
   const out: Record<string, THREE.Texture> = {};
   let done = 0;
 
   await Promise.all(
     entries.map(async ([name, url]) => {
-      const tex = await loader.loadAsync(url);
+      const tex = await (phone ? phone.load(url) : loader.loadAsync(url));
       // Blender glTF exporter flips V; Blender save_render writes top-down -> flipY = false aligns 1:1
       tex.flipY = false;
       tex.colorSpace = THREE.SRGBColorSpace;
@@ -188,7 +189,7 @@ export async function loadCyclesLightMaps(
       tex.magFilter = THREE.LinearFilter;
       tex.wrapS = THREE.ClampToEdgeWrapping;
       tex.wrapT = THREE.ClampToEdgeWrapping;
-      tex.generateMipmaps = true;
+      tex.generateMipmaps = !phone; // compressed files bring their own
       tex.needsUpdate = true;
       out[name] = tex;
       done++;
@@ -226,6 +227,7 @@ export function applyCyclesLightmapsToParlor(
   root: THREE.Object3D,
   manifest: ParlorManifest,
   lightmaps: Record<string, THREE.Texture>,
+  phone = false,
 ): { lampMeshes: THREE.Object3D[]; windowMaterial: THREE.ShaderMaterial | null; finishes: Finishes } {
   const clonedCache = new Map<string, THREE.Material>();
   const lampMeshes: THREE.Object3D[] = [];
@@ -300,7 +302,7 @@ export function applyCyclesLightmapsToParlor(
     if (name.startsWith('WindowGlass')) {
       obj.castShadow = false;
       obj.receiveShadow = false;
-      windowMaterial = createRainyMidnightWindowMaterial();
+      windowMaterial = createRainyMidnightWindowMaterial(phone);
       obj.material = windowMaterial;
       return;
     }

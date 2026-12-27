@@ -1,8 +1,16 @@
 import * as THREE from 'three';
 
+const panorama = `vec3 col = texture2D(uStreet, streetUV).rgb * vec3(0.10, 0.18, 0.39);
+        col /= 1.0 + col * 0.55;`;
+// The phone picture holds the half of the panorama that faces the window, 45 degrees up and
+// down, top row first. The glass tint and highlight curve above are already in it, so eight
+// compressed bits are enough. See packStreet in scripts/build-phone-files.mjs.
+const phoneStreet = `streetUV = vec2(2.0 * streetUV.x, 1.5 - 2.0 * streetUV.y);
+        vec3 col = texture2D(uStreet, streetUV).rgb / 0.55;`;
+
 /** The north panes face -Z. The panoramic exterior stays at infinity while
  * the rain and beads remain on the real glass, behind the wood mullions. */
-export function createRainyMidnightWindowMaterial(): THREE.ShaderMaterial {
+export function createRainyMidnightWindowMaterial(phone = false): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
@@ -43,8 +51,7 @@ export function createRainyMidnightWindowMaterial(): THREE.ShaderMaterial {
         // Match the Cycles camera rays. The glass absorbs warm street lighting.
         vec3 ray = normalize(vWorldPos - cameraPosition);
         vec2 streetUV = vec2(atan(ray.z, ray.x) * 0.159154943 + 0.5, asin(ray.y) * 0.318309886 + 0.5);
-        vec3 col = texture2D(uStreet, streetUV).rgb * vec3(0.10, 0.18, 0.39);
-        col /= 1.0 + col * 0.55;
+        ${phone ? phoneStreet : panorama}
 
         // Animated Diagonal Falling Rain Streaks outside the glass
         for (int layer = 0; layer < 2; layer++) {

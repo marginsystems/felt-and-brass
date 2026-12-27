@@ -3,7 +3,7 @@ import { REMIX } from '../remix.config.ts';
 import type { ParlorManifest } from './types.ts';
 import { guardPointLights, patchParlorStaticSpecularBounce } from './parlor-bounce.ts';
 import { createRainyMidnightWindowMaterial } from './window-shader.ts';
-import { batchTableParts } from './table-batches.ts';
+import { batchTableParts, batchTableShadows } from './table-batches.ts';
 import { applyFinish, restoreSurfaceUVs, type Finishes } from './surfaces.ts';
 import { FELT_Y, TABLE_HALF_D, TABLE_HALF_W } from '../sim/constants.ts';
 
@@ -394,6 +394,7 @@ export function applyCyclesLightmapsToParlor(
     obj.renderOrder = obj.name.startsWith('Hero_') ? 1 : 2;
   });
   batchTableParts(root);
+  batchTableShadows(root);
 
   return { lampMeshes, windowMaterial, finishes };
 }

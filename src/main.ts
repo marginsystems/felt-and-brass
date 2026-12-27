@@ -19,6 +19,7 @@ import { loadRoomEnvironment } from './render/room-environment.ts';
 import { ContactShadows } from './render/contact-shadows.ts';
 import { RoomVisibility } from './render/room-visibility.ts';
 import { ShadowCache } from './render/shadow-cache.ts';
+import { NumberedBalls } from './render/numbered-balls.ts';
 import { BallDetail } from './render/ball-detail.ts';
 import { BallReflections } from './render/ball-reflections.ts';
 import { BallMaterialLibrary } from './render/ball-textures.ts';
@@ -135,6 +136,7 @@ class FeltAndBrassApp {
   private readonly ballMatLib = new BallMaterialLibrary();
   private readonly contacts = new ContactShadows(this.ballMatLib.createContactShadowTexture());
   private readonly detail = new BallDetail();
+  private numbered!: NumberedBalls;
   private readonly shardGeo = new THREE.OctahedronGeometry(SHARD_RADIUS * 1.15, 0);
   private readonly activeBallIds = new Set<number>();
 
@@ -363,6 +365,10 @@ class FeltAndBrassApp {
       this.scene.environment = environment;
       const { lampMeshes, windowMaterial, finishes } = applyCyclesLightmapsToParlor(parlorRoot, manifest, lightmaps);
       this.ballMatLib.setFinishes(finishes);
+      const resin = this.ballMatLib.getMaterial('solid');
+      this.reflections.attach(resin);
+      this.numbered = new NumberedBalls(this.detail, resin);
+      this.ballsGroup.add(this.numbered);
       this.cueRig.setFinishes(finishes);
       if (window.__FELT__) window.__FELT__.lightfieldReady = ready;
       const gl = this.renderer.getContext();
@@ -394,9 +400,15 @@ class FeltAndBrassApp {
       this.scene.onBeforeRender = (renderer) => {
         room.update(this.camera);
         const height = renderer.getRenderTarget()?.height ?? this.canvas.height;
-        for (const vis of this.ballVisuals.values()) {
-          if (vis.kind !== 'shard') this.detail.select(vis.mesh, this.camera, height);
+        this.numbered.begin();
+        for (const { mesh, kind, number } of this.ballVisuals.values()) {
+          if (kind === 'shard') continue;
+          const numbered = kind === 'solid' || kind === 'stripe';
+          if (numbered) mesh.updateMatrixWorld();
+          this.detail.select(mesh, this.camera, height);
+          if (numbered) this.numbered.put(mesh, number, kind === 'stripe');
         }
+        this.numbered.finish();
         if (shadow.changed(casters)) this.renderer.shadowMap.needsUpdate = true;
       };
       this.canvas.addEventListener('webglcontextrestored', () => {
@@ -791,7 +803,7 @@ class FeltAndBrassApp {
           this.ballsGroup.remove(vis.mesh);
         }
         const geo = b.kind === 'shard' ? this.shardGeo : this.detail.close;
-        const mat = this.ballMatLib.getMaterial(b.kind, b.number);
+        const mat = this.ballMatLib.getMaterial(b.kind);
         this.reflections.attach(mat);
         const mesh = new THREE.Mesh(geo, mat);
         mesh.castShadow = b.kind !== 'shard' && b.kind !== 'phantom';
@@ -807,7 +819,9 @@ class FeltAndBrassApp {
           if (b.number === 1) mesh.rotation.set(-0.39, -1.06, -0.31, 'YXZ');
           if (b.number === 10) mesh.rotation.set(-0.5, -0.57, -0.56, 'YXZ');
         }
-        this.ballsGroup.add(mesh);
+        // Numbered meshes are pose records. Their shared instanced draw
+        // is selected after the camera and detail levels have updated.
+        if (b.kind !== 'solid' && b.kind !== 'stripe') this.ballsGroup.add(mesh);
 
         vis = { mesh, kind: b.kind, number: b.number };
         this.ballVisuals.set(b.id, vis);

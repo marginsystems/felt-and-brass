@@ -276,10 +276,48 @@ class OpticalFilmPass extends Pass {
 // This avoids a full-resolution additive draw back into the scene buffer.
 class LensBloom extends UnrealBloomPass {
   private readonly quad = new FullScreenQuad();
-  private readonly horizontal = new THREE.Vector2(1, 0);
-  private readonly vertical = new THREE.Vector2(0, 1);
+  private readonly chain = new THREE.Scene();
+  private readonly camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  private readonly triangle = new THREE.BufferGeometry();
+  private readonly vertical: THREE.ShaderMaterial[] = [];
+
+  // Submit the fixed blur chain in one renderer.render(). Three still owns
+  // each draw and uniform upload. Every stage overwrites the entire color
+  // target, with no depth, mip generation or multisample resolve between them.
+  private buildChain(): void {
+    this.chain.matrixWorldAutoUpdate = false;
+    this.triangle.setAttribute('position', new THREE.Float32BufferAttribute([-1,-1,0, 3,-1,0, -1,3,0], 3));
+    this.triangle.setAttribute('uv', new THREE.Float32BufferAttribute([0,0, 2,0, 0,2], 2));
+
+    const addStage = (material: THREE.ShaderMaterial, target: THREE.WebGLRenderTarget) => {
+      const stage = new THREE.Mesh(this.triangle, material);
+      stage.frustumCulled = false;
+      stage.renderOrder = this.chain.children.length;
+      if (stage.renderOrder > 0) stage.onBeforeRender = renderer => renderer.setRenderTarget(target);
+      this.chain.add(stage);
+    };
+
+    let previous = this.renderTargetBright;
+    for (let i = 0; i < this.nMips; ++i) {
+      const horizontal = this.separableBlurMaterials[i];
+      const vertical = horizontal.clone();
+      this.vertical.push(vertical);
+      // Share the uniform updated by UnrealBloomPass.setSize(), but keep
+      // distinct materials so each direction always binds its own input.
+      vertical.uniforms.invSize = horizontal.uniforms.invSize;
+      horizontal.uniforms.colorTexture.value = previous.texture;
+      horizontal.uniforms.direction.value.set(1, 0);
+      vertical.uniforms.colorTexture.value = this.renderTargetsHorizontal[i].texture;
+      vertical.uniforms.direction.value.set(0, 1);
+      previous = this.renderTargetsVertical[i];
+      addStage(horizontal, this.renderTargetsHorizontal[i]);
+      addStage(vertical, previous);
+    }
+    addStage(this.compositeMaterial, this.renderTargetsHorizontal[0]);
+  }
 
   extract(renderer: THREE.WebGLRenderer, source: THREE.Texture): void {
+    if (!this.chain.children.length) this.buildChain();
     const filter = this.materialHighPassFilter;
     filter.uniforms.tDiffuse.value = source;
     filter.uniforms.luminosityThreshold.value = this.threshold;
@@ -287,27 +325,14 @@ class LensBloom extends UnrealBloomPass {
     renderer.setRenderTarget(this.renderTargetBright);
     this.quad.render(renderer);
 
-    let previous = this.renderTargetBright;
-    for (let i = 0; i < this.nMips; ++i) {
-      const blur = this.separableBlurMaterials[i];
-      this.quad.material = blur;
-      blur.uniforms.colorTexture.value = previous.texture;
-      blur.uniforms.direction.value = this.horizontal;
-      renderer.setRenderTarget(this.renderTargetsHorizontal[i]);
-      this.quad.render(renderer);
-      blur.uniforms.colorTexture.value = this.renderTargetsHorizontal[i].texture;
-      blur.uniforms.direction.value = this.vertical;
-      previous = this.renderTargetsVertical[i];
-      renderer.setRenderTarget(previous);
-      this.quad.render(renderer);
-    }
     this.compositeMaterial.uniforms.bloomRadius.value = this.radius;
-    this.quad.material = this.compositeMaterial;
     renderer.setRenderTarget(this.renderTargetsHorizontal[0]);
-    this.quad.render(renderer);
+    renderer.render(this.chain, this.camera);
   }
 
   override dispose(): void {
+    for (const material of this.vertical) material.dispose();
+    this.triangle.dispose();
     this.quad.dispose();
     super.dispose();
   }

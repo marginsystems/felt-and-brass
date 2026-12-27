@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ChalkPuff } from './chalk-puff.ts';
 import { BUMPER_RADIUS, FELT_Y, MAGNET_RANGE, POCKETS } from '../sim/constants.ts';
 import type { BallState, BumperPin, Vec2 } from '../sim/billiards-sim.ts';
 import { RELIC_BY_ID, type RelicId } from '../sim/relics.ts';
@@ -234,11 +235,12 @@ export class ParlorVfxSystem {
   private renderedRelicKey: string = '';
 
   private readonly shardGeo = new THREE.OctahedronGeometry(0.011, 0);
-  private readonly chalkGeo = new THREE.SphereGeometry(0.0055, 6, 6);
+  private readonly puffs = [new ChalkPuff()];
   private readonly unitQuadGeo = new THREE.PlaneGeometry(2.0, 2.0);
 
   constructor(relicTrayCenter: [number, number, number]) {
     this.unitQuadGeo.rotateX(-Math.PI / 2);
+    this.group.add(this.puffs[0]);
 
     // 1. Floating Warm Parlor Dust Motes (soft bokeh sprite, tucked inside 3 lamp cones, faded to 0 in Overhead View!)
     const dustSpriteCanvas = document.createElement('canvas');
@@ -370,31 +372,14 @@ export class ParlorVfxSystem {
   }
 
   spawnChalkPuff(x: number, z: number): void {
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0x6ec3f5,
-      transparent: true,
-      opacity: 0.72,
-      depthWrite: false,
-    });
-    for (let i = 0; i < 10; i++) {
-      const m = new THREE.Mesh(this.chalkGeo, mat.clone());
-      m.position.set(x, FELT_Y + 0.028, z);
-      this.group.add(m);
-      const ang = Math.random() * Math.PI * 2;
-      const spd = 0.14 + Math.random() * 0.28;
-      this.particles.push({
-        mesh: m,
-        vx: Math.cos(ang) * spd,
-        vy: 0.18 + Math.random() * 0.26,
-        vz: Math.sin(ang) * spd,
-        vrx: 0,
-        vry: 0,
-        age: 0,
-        maxAge: 0.42 + Math.random() * 0.25,
-        gravity: 0.25,
-        scale0: 0.8 + Math.random() * 0.7,
-      });
+    let puff = this.puffs.find(item => !item.visible);
+    if (!puff) {
+      // A rapid practice retry can overlap the previous puff.
+      puff = new ChalkPuff();
+      this.puffs.push(puff);
+      this.group.add(puff);
     }
+    puff.emit(x, z);
   }
 
   spawnGlassShatter(x: number, z: number): void {
@@ -601,6 +586,7 @@ export class ParlorVfxSystem {
     }
 
     // 6. Active burst particles
+    for (const puff of this.puffs) puff.update(dt);
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.age += dt;

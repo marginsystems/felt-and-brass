@@ -70,3 +70,63 @@ export function batchTableParts(root: THREE.Object3D): void {
   });
   for (const geometry of retired) geometry.dispose();
 }
+
+/**
+ * In Three r186 the main and shadow passes both test the view camera's
+ * layers. Keep those layers intact and accept only the key light's frustum.
+ * Its directional shadow is attached to the scene after the parlor loads.
+ */
+class TableCaster extends THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial> {
+  private key?: THREE.DirectionalLight;
+
+  intersectsFrustum(frustum: THREE.Frustum): boolean {
+    if (!this.key) {
+      let scene: THREE.Object3D = this;
+      while (scene.parent) scene = scene.parent;
+      this.key = scene.children.find((light): light is THREE.DirectionalLight =>
+        light instanceof THREE.DirectionalLight && light.castShadow);
+    }
+    return this.key?.shadow.getFrustum() === frustum;
+  }
+}
+
+/** Combine only fixed, opaque depth submissions. The visible meshes retain
+ * their own culling bounds, materials, receiveShadow flags and UV sets. */
+export function batchTableShadows(root: THREE.Object3D): TableCaster | null {
+  root.updateWorldMatrix(true, true);
+  const groups = new Map<string, { parts: THREE.Mesh[]; depthSide: THREE.Side }>();
+  root.traverseVisible(mesh => {
+    if (!(mesh instanceof THREE.Mesh) || !mesh.parent || !mesh.castShadow || !canBatch(mesh)) return;
+    if (!fitting.test(mesh.name) && !/^Hero_(ApronSkirt|RelicTray|RelicTrayTrim)$/.test(mesh.name)) return;
+    const mat = mesh.material;
+    if (!mat.visible || mat.wireframe || mat.alphaTest || mat.alphaHash || mat.alphaToCoverage ||
+        mat.displacementMap || mat.clipShadows || mat.clippingPlanes?.length) return;
+    // PCF uses the opposite side unless overridden. The exported table is
+    // double-sided, so it must retain both windings in the depth pass.
+    const depthSide = mat.shadowSide ?? (mat.side === THREE.FrontSide ? THREE.BackSide :
+      mat.side === THREE.BackSide ? THREE.FrontSide : THREE.DoubleSide);
+    const key = [mesh.parent.id, mesh.layers.mask, depthSide].join(':');
+    const group = groups.get(key);
+    if (group) group.parts.push(mesh);
+    else groups.set(key, { parts: [mesh], depthSide });
+  });
+  const batch = [...groups.values()].sort((a, b) => b.parts.length - a.parts.length)[0];
+  if (!batch || batch.parts.length < 2) return null;
+  // The temporary views reference the existing buffers. Only positions and
+  // rebased indices are copied into the combined depth geometry.
+  const merged = mergeGeometries(batch.parts.map(({ geometry }) => new THREE.BufferGeometry()
+    .setAttribute('position', geometry.attributes.position).setIndex(geometry.index)));
+  if (!merged) return null;
+  const first = batch.parts[0];
+  const caster = new TableCaster(merged, new THREE.MeshBasicMaterial({
+    side: THREE.FrontSide, shadowSide: batch.depthSide,
+    // The initial shader warm-up forces all meshes past frustum culling.
+    colorWrite: false, depthWrite: false,
+  }));
+  caster.name = 'TableShadow';
+  caster.castShadow = true;
+  caster.layers.mask = first.layers.mask;
+  first.parent!.add(caster);
+  for (const mesh of batch.parts) mesh.castShadow = false;
+  return caster;
+}

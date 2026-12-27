@@ -117,29 +117,37 @@ function buildNumbers(): THREE.CanvasTexture {
   return finalizeTexture(c);
 }
 
-function paintNumber(mat: THREE.MeshPhysicalMaterial, num: number, stripe: boolean, numbers: THREE.Texture) {
-  mat.color.set(REMIX.balls.colors[(num - 1) % 8]);
+function paintNumbers(mat: THREE.MeshPhysicalMaterial, numbers: THREE.Texture) {
   // The paint atlas owns UV0. Stripes and numbers must not depend on which
   // clearcoat finish is available in a particular room model.
   mat.map = numbers;
-  mat.customProgramCacheKey = () => 'numbered-resin-v2';
+  mat.customProgramCacheKey = () => 'instanced-resin';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.ivory = { value: new THREE.Color(IVORY) };
-    shader.uniforms.ballStyle = { value: new THREE.Vector3((num - 1) % 4, 3 - Math.floor((num - 1) / 4), +stripe) };
+    shader.vertexShader = `
+      attribute vec4 instancePaint;
+      flat varying vec4 vPaint;
+    ` + shader.vertexShader.replace('#include <begin_vertex>', `
+      #include <begin_vertex>
+      vPaint = instancePaint;
+    `);
     shader.fragmentShader = `
       uniform vec3 ivory;
-      uniform vec3 ballStyle;
+      flat varying vec4 vPaint;
     ` + shader.fragmentShader.replace('#include <map_fragment>', `
       #ifdef USE_MAP
         // Two labels with opposite meridians, facing out through the clear coat.
         vec2 p = vec2(fract(vMapUv.x * 2.), vMapUv.y) - 0.5;
         float edge = clamp(max(fwidth(vMapUv.x), 0.5 * fwidth(vMapUv.y)), 0.0005, 0.04);
         float lat = abs(p.y);
-        vec3 paint = mix(diffuse, ivory, ballStyle.z * smoothstep(0.22 - edge, 0.22 + edge, lat));
+        float id = abs(vPaint.w) - 1.;
+        vec2 labelCell = vec2(mod(id, 4.), 3. - floor(id * 0.25));
+        float stripe = step(vPaint.w, 0.);
+        vec3 paint = mix(vPaint.rgb, ivory, stripe * smoothstep(0.22 - edge, 0.22 + edge, lat));
         float piping = 1. - smoothstep(0.0, edge + 0.006, abs(lat - 0.22));
-        paint = mix(paint, vec3(0.78, 0.53, 0.14), piping * ballStyle.z * 0.55);
+        paint = mix(paint, vec3(0.78, 0.53, 0.14), piping * stripe * 0.55);
         vec2 tile = clamp(p * 3. + 0.5, 0.05, 0.95);
-        vec3 badge = texture2D(map, (ballStyle.xy + tile) * 0.25).rgb;
+        vec3 badge = texture2D(map, (labelCell + tile) * 0.25).rgb;
         diffuseColor.rgb = mix(badge, paint, smoothstep(0.13-edge, 0.13+edge, length(p)));
       #endif
     `);
@@ -268,8 +276,8 @@ export class BallMaterialLibrary {
     this.numbers.anisotropy = finishes.anisotropy;
   }
 
-  getMaterial(kind: BallKind, num: number): THREE.Material {
-    const key = kind === 'solid' || kind === 'stripe' ? `${kind}_${num}` : kind;
+  getMaterial(kind: BallKind): THREE.Material {
+    const key = kind === 'solid' || kind === 'stripe' ? 'numbered' : kind;
     const hit = this.cache.get(key);
     if (hit) return hit;
 
@@ -283,7 +291,7 @@ export class BallMaterialLibrary {
         clearcoatRoughness: 0.091,
         envMapIntensity: 1.75,
       });
-      if (kind !== 'cue') paintNumber(mat, num, kind === 'stripe', this.numbers);
+      if (kind !== 'cue') paintNumbers(mat, this.numbers);
     } else if (kind === 'iron8') {
       mat = new THREE.MeshPhysicalMaterial({
         map: buildIron8Texture(),

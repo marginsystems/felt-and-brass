@@ -7,6 +7,7 @@ import {
   GLASS_SHATTER_SPEED,
   JAW_GAP_CORNER,
   JAW_GAP_SIDE,
+  JAW_KNUCKLE_R,
   MAGNET_ACCEL,
   MAGNET_RANGE,
   MAX_SHOT_SPEED,
@@ -132,6 +133,29 @@ function sameLayout(current: BallState[], saved: BallState[]): boolean {
   return true;
 }
 
+// A break preview spends many ticks crossing empty cloth. Find the first
+// possible X contact with a frozen rack. If anything could move on its own
+// (including overlap correction or a pocket lip), use the full table.
+function frozenRackFront(balls: BallState[]): number {
+  const cue = balls[0];
+  if (cue.kind !== 'cue' || cue.potted || cue.shattered || cue.radius !== BALL_RADIUS) return -Infinity;
+  let front = TABLE_HALF_W - BALL_RADIUS - JAW_KNUCKLE_R;
+  for (let i = 1; i < balls.length; i++) {
+    const b = balls[i];
+    if (b.potted || b.shattered || b.radius !== BALL_RADIUS || b.kind === 'magnet' || b.kind === 'shard' ||
+        b.vx || b.vz || b.wx || b.wy || b.wz ||
+        Math.abs(b.z) >= TABLE_HALF_D - POCKET_REACH ||
+        Math.abs(b.x) >= TABLE_HALF_W - BALL_RADIUS - JAW_KNUCKLE_R) return -Infinity;
+    front = Math.min(front, b.x - 2 * BALL_RADIUS);
+    if (cue.x >= front) return -Infinity;
+    for (let j = 1; j < i; j++) {
+      const dx = b.x - balls[j].x, dz = b.z - balls[j].z;
+      if (dx * dx + dz * dz <= (2 * BALL_RADIUS) ** 2) return -Infinity;
+    }
+  }
+  return front;
+}
+
 export type SimEvent =
   | { type: 'cue_strike'; x: number; z: number; power: number; heavyBreak: boolean }
   | { type: 'ball_hit'; x: number; z: number; speed: number; ballA: number; ballB: number; ironImpact: boolean }
@@ -228,6 +252,7 @@ export class BilliardsSim {
   private guide: ShotGuide | null = null;
   private preview: Preview | null = null;
   private previewOnly = false;
+  private readonly cueOnly: BallState[] = [];
   private readonly liveBalls: BallState[] = [];
   private readonly brokenGlass: { ball: BallState; impactVx: number; impactVz: number }[] = [];
 
@@ -631,12 +656,12 @@ export class BilliardsSim {
     }
   }
 
-  private substep(dt: number): void {
+  private substep(dt: number, bodies = this.balls): void {
     this.shotElapsed += dt;
     // Snapshot membership before any collision spawns a twin or glass shards.
     const live = this.liveBalls;
     let count = 0;
-    for (const b of this.balls) {
+    for (const b of bodies) {
       if (b.potted || b.shattered) continue;
       if (b.kind === 'shard') {
         b.lifeRemaining -= dt;
@@ -750,7 +775,7 @@ export class BilliardsSim {
     }
 
     // Check the pocket mouths and protect the table boundaries.
-    for (const b of this.balls) {
+    for (const b of bodies) {
       if (b.potted || b.shattered) continue;
       // All six pockets are on the long rails. Skip the pocket search for
       // balls in the middle of the bed, especially during a lengthy preview.
@@ -1305,11 +1330,23 @@ export class BilliardsSim {
     sim.mercuryUsedThisRack = this.mercuryUsedThisRack;
     sim.nextBallId = this.nextBallId;
     sim.strike({ angle, power, topSpin, sideSpin });
-    const guide = new ShotGuide(sim.getCueBall(), this.hasRelic('ricochet_chalk'), practice);
+    const cue = sim.getCueBall();
+    const guide = new ShotGuide(cue, this.hasRelic('ricochet_chalk'), practice);
     sim.guide = guide;
     const maxTicks = (practice ? 5 : 2.5) / SUBSTEP_DT;
+    const front = sim.bumper ? -Infinity : frozenRackFront(layout);
+    sim.cueOnly[0] = cue;
+    let bodies = cue.x < front ? sim.cueOnly : sim.balls;
     for (let tick = 1; tick <= maxTicks; ++tick) {
-      sim.substep(SUBSTEP_DT);
+      if (bodies === sim.cueOnly) {
+        // Rolling only slows the cue. Sliding can add at most mu*g*dt to
+        // either speed component. Restore the rack before any possible impact.
+        const reach = (Math.max(Math.abs(cue.vx), Math.abs(cue.vz)) +
+          MU_SLIDE * GRAVITY * SUBSTEP_DT) * SUBSTEP_DT + 1e-9;
+        if (cue.x + reach >= front || cue.x - reach <= -TABLE_HALF_W + BALL_RADIUS + JAW_KNUCKLE_R ||
+            Math.abs(cue.z) + reach >= TABLE_HALF_D - POCKET_REACH) bodies = sim.balls;
+      }
+      sim.substep(SUBSTEP_DT, bodies);
       if (guide.sample(tick === maxTicks)) break;
     }
     sim.guide = null;

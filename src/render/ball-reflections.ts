@@ -11,9 +11,12 @@ const paint = { cue: REMIX.balls.ivory, iron8: '#292527', gold: '#e2ad33', magne
 
 export class BallReflections {
   private attached = new WeakSet<THREE.Material>();
-  private positions = Array.from({ length: capacity }, () => new THREE.Vector4());
-  private pigments = Array.from({ length: capacity }, () => new THREE.Vector3());
-  private stripes = Array.from({ length: capacity }, () => new THREE.Vector3());
+  // Pack once per frame. Three can submit these contiguous uniforms
+  // directly instead of flattening 60 vectors for each reflective draw.
+  private positions = new Float32Array(capacity * 4);
+  private pigments = new Float32Array(capacity * 3);
+  private stripes = new Float32Array(capacity * 3);
+  private axis = new THREE.Vector3();
   private count = { value: 0 };
   private rgb = new THREE.Color();
   private paintKeys: string[] = [];
@@ -24,16 +27,19 @@ export class BallReflections {
     if (ball.kind === 'shard' || mesh.position.y + ball.radius <= FELT_Y || this.count.value === capacity) return;
     const i = this.count.value++;
     const kind = ball.kind;
-    this.positions[i].set(ball.x, mesh.position.y, ball.z, ball.radius);
+    this.positions[i * 4] = ball.x;
+    this.positions[i * 4 + 1] = mesh.position.y;
+    this.positions[i * 4 + 2] = ball.z;
+    this.positions[i * 4 + 3] = ball.radius;
     const color = kind === 'solid' || kind === 'stripe' ? REMIX.balls.colors[(ball.number - 1) % 8] : paint[kind];
     // A pot can shift all following slots. Cache the actual paint, not the id.
     if (this.paintKeys[i] !== color) {
       this.paintKeys[i] = color;
       this.rgb.set(color);
-      this.pigments[i].set(this.rgb.r, this.rgb.g, this.rgb.b);
+      this.rgb.toArray(this.pigments, i * 3);
     }
-    if (kind === 'stripe') this.stripes[i].set(0, 1, 0).applyQuaternion(mesh.quaternion);
-    else this.stripes[i].set(0, 0, 0);
+    if (kind === 'stripe') this.axis.set(0, 1, 0).applyQuaternion(mesh.quaternion).toArray(this.stripes, i * 3);
+    else this.stripes.fill(0, i * 3, i * 3 + 3);
   }
 
   attach(material: THREE.Material): void {

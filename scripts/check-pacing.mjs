@@ -25,7 +25,7 @@ export async function checkPacing(page, out, renderer) {
   const session = await page.context().newCDPSession(page);
   const throttle = Number(process.env.SLOWDOWN || 4);
   const viewport = await page.evaluate(() => ({width: innerWidth, height: innerHeight, dpr: devicePixelRatio}));
-  const report = { renderer, throttle, viewport, target: await page.evaluate(() => window.__FELT__.inspectRender()) };
+  const report = { renderer, throttle, viewport, browser: page.context().browser().version(), target: await page.evaluate(() => window.__FELT__.inspectRender()) };
   console.log('Target', report.target, 'CPU slowdown', throttle);
   if (!report.target.complete || report.target.width !== viewport.width * viewport.dpr ||
       report.target.height !== viewport.height * viewport.dpr || report.target.samples !== 4) {
@@ -62,9 +62,14 @@ export async function checkPacing(page, out, renderer) {
         }
         return { n: frames.length, fps: +(frames.length * 1000 / (stamp - start)).toFixed(1),
           p50ms: percentile(frames, .50), p95ms: percentile(frames, .95),
+          p99ms: percentile(frames, .99), maxMs: percentile(frames, 1),
+          // A 60 Hz rAF clock normally alternates 16 and 17 ms intervals.
+          // Keep the spikes as well as the averages so drops stay visible.
+          over25ms: frames.filter(dt => dt > 25).length,
+          over50ms: frames.filter(dt => dt > 50).length,
           submit50ms: percentile(submit, .5), submit95ms: percentile(submit, .95),
           calls: percentile(calls, .5), triangles: percentile(triangles, .5),
-          maxCalls: Math.max(...calls) };
+          maxCalls: Math.max(...calls), minCalls: Math.min(...calls) };
       } finally {
         stats.autoReset = before;
         stats.reset();
@@ -91,6 +96,11 @@ export async function checkPacing(page, out, renderer) {
       window.__FELT__.setOverhead(false);
     });
     await sample('table', 3000, 1800);
+    // Keep this separate from passing the functional rendering checks.
+    // A single missed refresh disqualifies an otherwise fast sample.
+    report.steady60 = [report.aim, report.break, report.table].every(sample =>
+      sample.fps >= 59.5 && sample.p95ms <= 18 && sample.over25ms === 0 && sample.minCalls > 0);
+    console.log('Steady 60 across all active samples:', report.steady60);
     await writeFile(out + '/profile.json', JSON.stringify(report, null, 2));
   } finally {
     await session.send('Emulation.setCPUThrottlingRate', { rate: 1 });

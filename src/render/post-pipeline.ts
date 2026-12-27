@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { Pass, FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import { FXAAPass } from 'three/examples/jsm/postprocessing/FXAAPass.js';
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
@@ -150,12 +149,13 @@ class OpticalFilmPass extends Pass {
   private readonly fsQuad: FullScreenQuad;
   readonly material: THREE.ShaderMaterial;
 
-  constructor() {
+  constructor(bloom: THREE.Texture | null) {
     super();
     this.needsSwap = false;
     this.material = new THREE.ShaderMaterial({
       uniforms: {
         tDiffuse: { value: null },
+        tBloom: { value: bloom },
         uTime: { value: 0 },
         uExposure: { value: 1.06 },
         uVignette: { value: 0.28 },
@@ -171,6 +171,7 @@ class OpticalFilmPass extends Pass {
       `,
       fragmentShader: /* glsl */ `
         uniform sampler2D tDiffuse;
+        uniform sampler2D tBloom;
         uniform float uTime;
         uniform float uExposure;
         uniform float uVignette;
@@ -231,7 +232,9 @@ class OpticalFilmPass extends Pass {
           float r2 = dot(fromCenter, fromCenter);
 
           // Balance the warm pendants against the cool indirect window fill.
-          vec3 hdr = texture2D(tDiffuse, vUv).rgb * vec3(0.95, 1.0, 1.18) * uExposure;
+          vec3 light = texture2D(tDiffuse, vUv).rgb;
+          ${bloom ? 'light += texture2D(tBloom, vUv).rgb;' : ''}
+          vec3 hdr = light * vec3(0.95, 1.0, 1.18) * uExposure;
           vec3 col = agxToneMapping(hdr);
 
           // Dramatic golden-edge slow-mo punch during epic bank/shatter chains
@@ -268,23 +271,45 @@ class OpticalFilmPass extends Pass {
   }
 }
 
-class SceneDepthRenderPass extends Pass {
-  private readonly scene: THREE.Scene;
-  private readonly camera: THREE.Camera;
-  private readonly target: THREE.WebGLRenderTarget;
+// Keep r186's HDR threshold, Gaussian kernels and mip weights. On the MSAA
+// path the film shader can add the final half-size bloom texture itself.
+// This avoids a full-resolution additive draw back into the scene buffer.
+class LensBloom extends UnrealBloomPass {
+  private readonly quad = new FullScreenQuad();
+  private readonly horizontal = new THREE.Vector2(1, 0);
+  private readonly vertical = new THREE.Vector2(0, 1);
 
-  constructor(scene: THREE.Scene, camera: THREE.Camera, target: THREE.WebGLRenderTarget) {
-    super();
-    this.scene = scene;
-    this.camera = camera;
-    this.target = target;
-    this.needsSwap = false;
+  extract(renderer: THREE.WebGLRenderer, source: THREE.Texture): void {
+    const filter = this.materialHighPassFilter;
+    filter.uniforms.tDiffuse.value = source;
+    filter.uniforms.luminosityThreshold.value = this.threshold;
+    this.quad.material = filter;
+    renderer.setRenderTarget(this.renderTargetBright);
+    this.quad.render(renderer);
+
+    let previous = this.renderTargetBright;
+    for (let i = 0; i < this.nMips; ++i) {
+      const blur = this.separableBlurMaterials[i];
+      this.quad.material = blur;
+      blur.uniforms.colorTexture.value = previous.texture;
+      blur.uniforms.direction.value = this.horizontal;
+      renderer.setRenderTarget(this.renderTargetsHorizontal[i]);
+      this.quad.render(renderer);
+      blur.uniforms.colorTexture.value = this.renderTargetsHorizontal[i].texture;
+      blur.uniforms.direction.value = this.vertical;
+      previous = this.renderTargetsVertical[i];
+      renderer.setRenderTarget(previous);
+      this.quad.render(renderer);
+    }
+    this.compositeMaterial.uniforms.bloomRadius.value = this.radius;
+    this.quad.material = this.compositeMaterial;
+    renderer.setRenderTarget(this.renderTargetsHorizontal[0]);
+    this.quad.render(renderer);
   }
 
-  override render(renderer: THREE.WebGLRenderer): void {
-    renderer.setRenderTarget(this.target);
-    renderer.clear();
-    renderer.render(this.scene, this.camera);
+  override dispose(): void {
+    this.quad.dispose();
+    super.dispose();
   }
 }
 
@@ -306,7 +331,7 @@ export function createPostPipeline(
   const w = Math.max(2, Math.floor(window.innerWidth * pixelRatio));
   const h = Math.max(2, Math.floor(window.innerHeight * pixelRatio));
 
-  // Adapt the rendering kit's attachment test to Three r186 and our composer.
+  // Adapt the rendering kit's attachment test to Three r186 and our lens pipeline.
   const gl = renderer.getContext() as WebGL2RenderingContext;
   const hdr = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
   const colorFormat = hdr ? gl.RGBA16F : gl.RGBA8;
@@ -331,38 +356,56 @@ export function createPostPipeline(
     depthTexture,
   });
 
-  const composerRT = new THREE.WebGLRenderTarget(w, h, {
+  const focused = new THREE.WebGLRenderTarget(w, h, {
     type: colorType,
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
     depthBuffer: false,
   });
 
-  const composer = new EffectComposer(renderer, composerRT);
-  composer.setPixelRatio(pixelRatio);
-  composer.setSize(window.innerWidth, window.innerHeight);
-
-  const scenePass = new SceneDepthRenderPass(scene, camera, sceneRT);
+  const filtered = samples ? null : focused.clone();
   const bokehPass = new ParlorBokehPass(w, h, sceneRT, depthTexture, camera.near, camera.far);
   // Crisp selective HDR specular halation ONLY on hot lamp bulbs & crystal shatters — zero brass flare washout!
-  // UnrealBloomPass allocates its own half-float buffers, independent of composerRT.
-  const bloomPass = hdr ? new UnrealBloomPass(new THREE.Vector2(w, h), 0.10, 0.30, 1.95) : null;
+  // UnrealBloomPass allocates its own half-float buffers, independent of the scene.
+  const bloomPass = hdr ? new LensBloom(new THREE.Vector2(w, h), 0.10, 0.30, 1.95) : null;
   // Three r186 SMAA also allocates two half-float intermediate targets.
   const edgePass = samples ? null : hdr ? new SMAAPass() : new FXAAPass();
   if (edgePass instanceof FXAAPass) {
-    // r186 also uses implicit gradients in its variable-length edge search.
-    edgePass.material.fragmentShader = edgePass.material.fragmentShader.replace(
-      'texture( tex2D, uv )', 'textureLod( tex2D, uv, 0.0 )',
-    );
+    // r186 uses implicit gradients in a variable-length search. On D3D11
+    // the early return also leaves ANGLE's return temporary undefined on
+    // some paths. Keep the original UV for flat pixels and sample once.
+    edgePass.material.fragmentShader = edgePass.material.fragmentShader
+      .replace('texture( tex2D, uv )', 'textureLod( tex2D, uv, 0.0 )')
+      .replace(/if \( ShouldSkipPixel\( luminance \) \) \{\s*return Sample\( tex2D, uv \);\s*\}/,
+        'if ( !ShouldSkipPixel( luminance ) ) {')
+      .replace('return Sample( tex2D, uv );', '} return Sample( tex2D, uv );');
   }
   const filterName = hdr ? 'SMAA' : 'FXAA';
-  const filmPass = new OpticalFilmPass();
+  const filmPass = new OpticalFilmPass(samples && bloomPass ? bloomPass.renderTargetsHorizontal[0].texture : null);
+  edgePass?.setSize(w, h);
 
-  composer.addPass(scenePass);
-  composer.addPass(bokehPass);
-  if (bloomPass) composer.addPass(bloomPass);
-  if (edgePass) composer.addPass(edgePass);
-  composer.addPass(filmPass);
+  function draw(overhead: boolean): void {
+    // No lens blur in overhead. With native MSAA the scene is already at
+    // display resolution and can go directly to bloom extraction and film.
+    sceneRT.resolveDepthBuffer = !overhead;
+    sceneRT.storeMultisampledDepthBuffer = !overhead;
+    renderer.setRenderTarget(sceneRT);
+    renderer.render(scene, camera);
+    let source = sceneRT;
+    if (!overhead || !samples) {
+      bokehPass.render(renderer, focused, sceneRT);
+      source = focused;
+    }
+    if (edgePass && filtered) {
+      // Resolve SSAA before filtering. Keep the original pre-AA blend here.
+      bloomPass?.render(renderer, filtered, source, 0, false);
+      edgePass.render(renderer, filtered, source, 0, false);
+      source = filtered;
+    } else {
+      bloomPass?.extract(renderer, source.texture);
+    }
+    filmPass.render(renderer, focused, source);
+  }
 
   let smoothFocus = 2.4;
 
@@ -389,7 +432,7 @@ export function createPostPipeline(
         o.visible = true;
         o.frustumCulled = false;
       });
-      composer.render();
+      draw(false);
       for (const [o, visible, culled] of before) {
         o.visible = visible;
         o.frustumCulled = culled;
@@ -412,7 +455,7 @@ export function createPostPipeline(
       filmPass.material.uniforms.uExposure.value = isOverhead ? 1.065 : 1.135;
       filmPass.material.uniforms.uSlowMoTint.value = slowMoAmount;
 
-      composer.render();
+      draw(isOverhead);
     },
 
     setSize(width, height, pr) {
@@ -420,8 +463,9 @@ export function createPostPipeline(
       const rh = Math.max(2, Math.floor(height * pr));
       scale = sampleScale(rw, rh);
       sceneRT.setSize(rw * scale, rh * scale);
-      composer.setPixelRatio(pr);
-      composer.setSize(width, height);
+      focused.setSize(rw, rh);
+      filtered?.setSize(rw, rh);
+      edgePass?.setSize(rw, rh);
       bokehPass.setSize(rw, rh);
       bloomPass?.setSize(rw, rh);
     },
@@ -432,7 +476,8 @@ export function createPostPipeline(
       edgePass?.dispose();
       filmPass.dispose();
       sceneRT.dispose();
-      composer.dispose();
+      focused.dispose();
+      filtered?.dispose();
     },
   };
 }

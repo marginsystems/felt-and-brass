@@ -85,6 +85,9 @@ export function nextContact(balls: BallState[], bumper: BumperPin | null, limit:
     for (let j = i + 1; j < balls.length; ++j) {
       const b = balls[j];
       if (b.shattered || b.potted) continue;
+      // Most pairs are stationary while the cue crosses the table. Equal
+      // velocities cannot close a gap during this constant-velocity sweep.
+      if (a.vx === b.vx && a.vz === b.vz) continue;
       const time = sweep(a, b, a.radius + b.radius, a.vx - b.vx, a.vz - b.vz, limit);
       if (time <= limit) {
         hit = circleContact(time, 'ball', a, b, b);

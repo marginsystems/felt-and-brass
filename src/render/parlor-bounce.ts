@@ -60,6 +60,18 @@ const PARLOR_DYNAMIC_SAMPLE_OFFSET_LINE = `  vec3 bounceSampleAt = vBounceWorld 
 
 const dynamicBody = BOUNCE_FRAGMENT_BODY.replace(OUTDOOR_SAMPLE_OFFSET_LINE, PARLOR_DYNAMIC_SAMPLE_OFFSET_LINE);
 
+// Three r186 sets visible from the attenuated point-light color. Skip the
+// physical BRDF outside each light's reach or when the pocket glow is off.
+// Keep the guard inside the point-light loop so Three can still unroll it.
+const parlorLights = THREE.ShaderChunk.lights_fragment_begin.replace(
+  /(getPointLightInfo\([^}]*?)RE_Direct\(/,
+  '$1if ( directLight.visible ) RE_Direct(',
+);
+
+export function guardPointLights(shader: BounceShaderTarget): void {
+  shader.fragmentShader = shader.fragmentShader.replace('#include <lights_fragment_begin>', parlorLights);
+}
+
 const PARLOR_STATIC_SPECULAR_FRAGMENT_BODY: string = [
   `if ( uBounceStrength > ${BOUNCE_SHADER.minStrength.toFixed(3)} ) {`,
   '  vec3 bounceGeoN = normalize( ( vec4( nonPerturbedNormal, 0.0 ) * viewMatrix ).xyz );',
@@ -94,6 +106,7 @@ const PARLOR_STATIC_SPECULAR_FRAGMENT_BODY: string = [
 
 export function patchParlorDynamicShader(shader: BounceShaderTarget, uniforms: BounceUniforms): void {
   patchBounceShader(shader, uniforms);
+  guardPointLights(shader);
   if (shader.fragmentShader.includes(OUTDOOR_SAMPLE_OFFSET_LINE)) {
     shader.fragmentShader = shader.fragmentShader.replace(
       OUTDOOR_SAMPLE_OFFSET_LINE,

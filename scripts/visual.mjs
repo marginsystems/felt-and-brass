@@ -62,18 +62,22 @@ try {
   });
   const rootUrl = new URL('http://127.0.0.1:'+server.address().port+'/');
   rootUrl.searchParams.set('mute','1');
-  if (process.env.LIMITED_GL) await page.addInitScript(() => {
+  if (process.env.LIMITED_GL) await page.addInitScript(keepHDR => {
     const gl = WebGL2RenderingContext.prototype;
     const get = gl.getExtension;
     gl.getExtension = function (name) {
-      return /EXT_color_buffer_(half_)?float/i.test(name) ? null : get.call(this, name);
+      return !keepHDR && /EXT_color_buffer_(half_)?float/i.test(name) ? null : get.call(this, name);
     };
     const parameters = gl.getInternalformatParameter;
     gl.getInternalformatParameter = function (target, format, pname) {
       if (pname === this.SAMPLES) return new Int32Array(0);
       return parameters.call(this, target, format, pname);
     };
-  });
+  }, process.env.LIMITED_GL === 'hdr');
+  if (process.env.PACING) {
+    if (!win || !process.env.MOBILE) throw Error('Use MOBILE=1 on the NVIDIA box');
+    await (await import('./check-pacing.mjs')).instrument(page);
+  }
   await page.goto(rootUrl.href);
   await page.waitForFunction(()=>window.__FELT__?.ready || document.querySelector('#loading-status')?.textContent.includes('Failed'));
   if(!await page.evaluate(()=>window.__FELT__?.ready)) throw Error('boot failed');
@@ -94,13 +98,16 @@ try {
   };
   const run = f=>page.evaluate(f);
   if (process.env.LIGHT && !await run(()=>window.__FELT__.lightfieldReady)) throw Error('no lightfield');
-  if (process.env.LIMITED_GL) {
+  if (process.env.PACING) {
+    await (await import('./check-pacing.mjs')).checkPacing(page, out, renderer);
+  } else if (process.env.LIMITED_GL) {
     await page.setViewportSize({width:640,height:360});
     await page.click('#btn-practice');
     await page.locator('.drill').first().click();
     await snap('fallback',550);
     const rt = await run(()=>window.__FELT__.inspectRender());
-    if (rt.mode !== 'SSAA + FXAA' || rt.width !== 1280 || rt.samples) throw Error('missing spatial fallback');
+    const filter = process.env.LIMITED_GL === 'hdr' ? 'SMAA' : 'FXAA';
+    if (rt.mode !== 'SSAA + ' + filter || rt.width !== 1280 || rt.samples) throw Error('missing spatial fallback');
   } else if (process.env.COVER) {
     await page.setViewportSize({width:1600,height:900});
     await run(()=>window.__FELT__.setCleanCoverMode(true,true));

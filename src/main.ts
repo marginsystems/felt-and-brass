@@ -15,6 +15,7 @@ import { ParlorAudio } from './audio/parlor-audio.ts';
 import { prepareStreet } from './render/window-shader.ts';
 import { loadRoomEnvironment } from './render/room-environment.ts';
 import { ShadowCache } from './render/shadow-cache.ts';
+import { BallDetail } from './render/ball-detail.ts';
 import { BallReflections } from './render/ball-reflections.ts';
 import { BallMaterialLibrary } from './render/ball-textures.ts';
 import { ParlorCameraRig } from './render/camera-rig.ts';
@@ -129,7 +130,7 @@ class FeltAndBrassApp {
   private readonly reflections = new BallReflections();
   private readonly ballMatLib = new BallMaterialLibrary();
   private readonly contactShadowTex: THREE.CanvasTexture;
-  private readonly sphereGeo = new THREE.SphereGeometry(BALL_RADIUS, 64, 48);
+  private readonly detail = new BallDetail();
   private readonly shardGeo = new THREE.OctahedronGeometry(SHARD_RADIUS * 1.15, 0);
   private readonly shadowPlaneGeo = new THREE.PlaneGeometry(BALL_RADIUS * 3.38, BALL_RADIUS * 3.38);
 
@@ -149,6 +150,7 @@ class FeltAndBrassApp {
 
   private isTitle: boolean = true;
   private isPaused: boolean = false;
+  private needsRedraw = true;
   private isLoaded: boolean = false;
   private cleanCoverMode: boolean = false;
   private coverFocusDistance: number = 2.6;
@@ -369,11 +371,16 @@ class FeltAndBrassApp {
       const shadow = new ShadowCache();
       this.renderer.shadowMap.autoUpdate = false;
       // Called after the graph has current world matrices, before the shadow pass.
-      this.scene.onBeforeRender = () => {
+      this.scene.onBeforeRender = (renderer) => {
+        const height = renderer.getRenderTarget()?.height ?? this.canvas.height;
+        for (const vis of this.ballVisuals.values()) {
+          if (vis.kind !== 'shard') this.detail.select(vis.mesh, this.camera, height);
+        }
         if (shadow.changed(casters)) this.renderer.shadowMap.needsUpdate = true;
       };
       this.canvas.addEventListener('webglcontextrestored', () => {
         this.renderer.shadowMap.needsUpdate = true;
+        this.needsRedraw = true;
       });
       this.camRig = new ParlorCameraRig(this.camera, lampMeshes);
 
@@ -750,7 +757,7 @@ class FeltAndBrassApp {
           this.ballsGroup.remove(vis.shadow);
           (vis.shadow.material as THREE.Material).dispose();
         }
-        const geo = b.kind === 'shard' ? this.shardGeo : this.sphereGeo;
+        const geo = b.kind === 'shard' ? this.shardGeo : this.detail.close;
         const mat = this.ballMatLib.getMaterial(b.kind, b.number);
         this.reflections.attach(mat);
         const mesh = new THREE.Mesh(geo, mat);
@@ -991,7 +998,9 @@ class FeltAndBrassApp {
   // HUD UPDATES
   // =========================================================================
 
-  private updateHud(scratchRisk = false): void {
+  // Only rack changes, strikes and simulation events can change these
+  // labels. Keep score formatting and modifier lookups out of aiming frames.
+  private updateScoreboard(): void {
     const spec = this.sim.anteSpec;
     setText(this.elAnteLabel, `ANTE ${spec.roman} · ${spec.title}`);
     setText(this.elModeBadge, this.sim.isDaily ? 'DAILY' : spec.isEndless ? 'ENDLESS' : 'RUN');
@@ -1050,8 +1059,14 @@ class FeltAndBrassApp {
     } else {
       this.elTableBanner.classList.add('hidden');
     }
+  }
 
-    // Power Bar & Contextual Hint
+  private updateHud(): void {
+    this.updateScoreboard();
+    this.updateStroke(false);
+  }
+
+  private updateStroke(scratchRisk: boolean): void {
     this.elPowerFill.style.width = `${Math.round(this.pullPower * 100)}%`;
     const moving = this.sim.phase === 'shooting';
     const pulling = this.pullPower > 0.01;
@@ -1279,6 +1294,7 @@ class FeltAndBrassApp {
       this.renderer.setPixelRatio(pr);
       this.renderer.setSize(window.innerWidth, window.innerHeight);
       this.post.setSize(window.innerWidth, window.innerHeight, pr);
+      this.needsRedraw = true;
     });
 
     this.canvas.addEventListener('contextmenu', (e) => {
@@ -1617,10 +1633,15 @@ class FeltAndBrassApp {
     this.lastTime = now;
     if (!this.isLoaded) return;
 
-    this.elapsedTime += rawDt;
-    this.bounce.update(this.elapsedTime);
+    // The browser retains the last presented canvas behind the HTML menus.
+    // Keep time current but touch WebGL only to replace an invalidated image.
+    const frozen = this.isPaused || this.school.choosing;
+    if (frozen && !this.needsRedraw) return;
+    this.needsRedraw = false;
 
-    if (!this.isPaused && !this.school.choosing) {
+    if (!frozen) {
+      this.elapsedTime += rawDt;
+      this.bounce.update(this.elapsedTime);
       this.processHeldKeys(rawDt);
 
       // Brief 0.35x cinematic slow-mo punch during epic bank/shatter/multi-pot moments!
@@ -1636,6 +1657,7 @@ class FeltAndBrassApp {
         const evs = this.sim.drainEvents();
         if (evs.length > 0) {
           this.handleSimEvents(evs);
+          this.updateScoreboard();
         }
       }
 
@@ -1702,14 +1724,15 @@ class FeltAndBrassApp {
           setText(this.elFine, label);
           this.elFine.classList.toggle('aligned', !!aligned);
         }
-        this.updateHud(!!pred?.hitPocketId);
+        this.updateStroke(!!pred?.hitPocketId);
         this.elHud.classList.toggle('overhead', isOverhead);
       }
 
       const slowTint = Math.min(1, this.slowMoTimer * 2.4);
       this.post.render(this.elapsedTime, rawDt, focusDistance, isOverhead, slowTint, this.isTitle);
     } else {
-      this.post.render(this.elapsedTime, rawDt, 2.4, false, 0);
+      this.post.render(this.elapsedTime, 0, 2.4, this.camRig.mode === 'overhead',
+        Math.min(1, this.slowMoTimer * 2.4), this.isTitle);
     }
   };
 
@@ -1757,6 +1780,7 @@ class FeltAndBrassApp {
         this.elHud.classList.remove('hidden');
         this.clearBallVisuals();
         this.syncBallMeshes(0);
+        this.updateScoreboard();
         this.vfx.syncRelicTokens(this.sim.relics);
         this.aimAngle = Math.atan2(lead.z - cue.z, lead.x - cue.x);
         this.pullPower = 0.94;
@@ -1775,6 +1799,7 @@ class FeltAndBrassApp {
         this.cleanCoverMode = on;
         this.elTitle.classList.toggle('hidden', on || !this.isTitle);
         this.elHud.classList.toggle('hidden', on || this.isTitle);
+        if (!on && !this.isTitle) this.updateHud();
         this.elRelicOverlay.classList.add('hidden');
         this.elPauseOverlay.classList.add('hidden');
         this.elEndOverlay.classList.add('hidden');

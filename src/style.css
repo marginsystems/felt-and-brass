@@ -1346,6 +1346,13 @@ button:focus-visible, a:focus-visible { outline: 2px solid #fff6c5; outline-offs
   pointer-events: auto;
 }
 #btn-lessons::after { content: '  ▾'; }
+@media (pointer: coarse) {
+  #lesson #btn-lessons {
+    min-height: 32px;
+    margin-block: -5px;
+    touch-action: manipulation;
+  }
+}
 #lesson-name, #match-score { font: bold 24px var(--font-display); margin: 7px 0; }
 #lesson-tip, #match-rule { color: var(--ivory-muted); margin-top: 5px; font-size: .95em; }
 #lesson-guide { color: #f7d98f; font-weight: 600; margin-top: 4px; }
@@ -1506,7 +1513,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid #fff6c5; outline-offs
   .practice #fine-aim, .ghost #fine-aim { left: 55%; }
   #match .lesson-heading, #lesson-number { display: none; }
   #lesson .lesson-heading { display: flex; }
-  #lesson #btn-lessons { padding-block: 3px; font-size: 10px; }
+  #lesson #btn-lessons { flex: 1; padding-block: 3px; font-size: 10px; text-align: left; }
   #lesson-name, #match-score { margin: 0; font-size: 15px; }
   #lesson-guide { margin-top: 2px; }
   .lesson-actions button { font-size: 10px; padding: 2px; min-height: 26px; }

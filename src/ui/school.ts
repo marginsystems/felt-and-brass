@@ -30,7 +30,25 @@ export class ShotSchool {
       el('drills').append(button);
     });
     this.updateProgress();
-    el('btn-lessons').onclick = () => this.choose();
+    const lessons = el('btn-lessons');
+    lessons.onclick = () => this.choose();
+    // Chrome can deliver touchend without synthesizing a click just after
+    // rotation. Accept a single stationary tap, preserving scroll and cancel.
+    let start: Touch | undefined;
+    lessons.addEventListener('touchstart', event => {
+      start = event.touches.length === 1 ? event.touches[0] : undefined;
+    }, { passive: true });
+    lessons.addEventListener('touchcancel', () => { start = undefined; });
+    lessons.addEventListener('touchend', event => {
+      const tap = start;
+      start = undefined;
+      if (!tap || event.touches.length || !event.cancelable) return;
+      const end = event.changedTouches[0];
+      if (end.identifier !== tap.identifier || Math.hypot(end.clientX - tap.clientX, end.clientY - tap.clientY) > 8 ||
+          document.elementFromPoint(end.clientX, end.clientY) !== lessons) return;
+      event.preventDefault();
+      this.choose();
+    }, { passive: false });
     el('btn-school-back').onclick = () => this.close();
     el('btn-practice').onclick = () => this.choose();
     el('btn-hint').onclick = () => {

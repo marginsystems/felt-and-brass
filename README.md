@@ -52,6 +52,8 @@ npm run build     # Production build in ./dist (base: './')
 
 The `?mute=1` launch option keeps sound off without writing a preference. Use this for browser checks. With Playwright and Chromium installed and `dist/` built, run `LIGHT=1 node scripts/visual.mjs`. Add `CHECK_PLAY=1` for gameplay and score checks, `MOBILE=1` for touch and rotation, or `LIMITED_GL=1` to disable float targets and hardware multisampling. Use a different `OUT` folder per run. Each run verifies muted launch before navigating.
 
+For a GPU comparison on a Mergestorm NVIDIA box, use `LIGHT=1 MOBILE=1 PACING=1 SLOWDOWN=4 node scripts/visual.mjs`. The harness records frame intervals, main-thread submission time, draw calls and triangles across the whole frame. It uses the daily rack, so compare builds on the same day and machine. Chrome emulates a 390×844 touch screen at 2× pixel density. CPU slowdown does not emulate a phone GPU, memory pressure or thermal throttling. To check the separate HDR path on devices without multisampling, use `LIGHT=1 LIMITED_GL=hdr node scripts/visual.mjs`.
+
 ### Re-baking the 3D Parlor in Blender
 Requires Blender 4.4+ and CC0 Poly Haven assets in `assets_raw/`:
 ```bash

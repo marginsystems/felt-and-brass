@@ -169,7 +169,7 @@ export async function touch(page, snap) {
   await page.setViewportSize({width:480,height:270});
   await snap('compact',280);
   await tap('btn-lessons');
-  await page.locator('#school-overlay').waitFor({state:'visible'});
+  await page.locator('#school-overlay').waitFor({state:'visible',timeout:6000});
   await page.setViewportSize({width:844,height:390});
   await snap('retina-wide-lessons',250);
   await tap('btn-ghost');
@@ -179,6 +179,12 @@ export async function touch(page, snap) {
   assert.equal((await state()).match.placing, false);
   await tap('btn-pause');
   await snap('retina-menu',300);
+  await page.setViewportSize({width:390,height:844});
+  await snap('portrait-paused',300);
+  await tap('btn-resume');
+  await snap('portrait-resume',400);
+  await page.setViewportSize({width:844,height:390});
+  await tap('btn-pause');
   await tap('btn-title-pause');
   await tap('btn-play-run');
   await snap('retina-aim',1350);

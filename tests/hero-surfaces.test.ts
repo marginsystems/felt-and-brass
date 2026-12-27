@@ -109,6 +109,9 @@ test('idle camera views reuse the key shadow and moving or hidden casters refres
   group.updateMatrixWorld();
   assert.ok(cache.changed([group]));
   assert.equal(cache.changed([group]), false);
+  mesh.geometry = new THREE.SphereGeometry();
+  assert.ok(cache.changed([group]));
+  assert.equal(cache.changed([group]), false);
   group.position.x = 0.1;
   group.updateMatrixWorld();
   assert.ok(cache.changed([group]));
@@ -122,4 +125,24 @@ test('idle camera views reuse the key shadow and moving or hidden casters refres
   group.remove(mesh).add(replacement);
   group.updateMatrixWorld();
   assert.ok(cache.changed([group]));
+});
+
+test('small balls save vertex work, resolving full detail near the camera and at high DPI', async () => {
+  const { BallDetail } = await import('../src/render/ball-detail.ts');
+  const detail = new BallDetail();
+  const camera = new THREE.PerspectiveCamera(60, 1);
+  const mesh = new THREE.Mesh(detail.close);
+  function move(z: number, height = 1080, x = 0) {
+    mesh.position.set(x, 0, -z);
+    mesh.updateMatrixWorld();
+    detail.select(mesh, camera, height);
+    return mesh.geometry;
+  }
+  assert.equal(move(2.5), detail.distant);
+  assert.equal(move(0.85), detail.distant);
+  assert.equal(move(0.85, 1080, 0.8), detail.close);
+  assert.equal(move(0.85), detail.close);
+  assert.equal(move(2.5, 4320), detail.close);
+  assert.equal(move(0), detail.close);
+  assert.equal(detail.distant.parameters.radius, detail.close.parameters.radius);
 });

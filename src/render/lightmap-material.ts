@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { REMIX } from '../remix.config.ts';
 import type { ParlorManifest } from './types.ts';
-import { patchParlorStaticSpecularBounce } from './parlor-bounce.ts';
+import { guardPointLights, patchParlorStaticSpecularBounce } from './parlor-bounce.ts';
 import { createRainyMidnightWindowMaterial } from './window-shader.ts';
+import { batchTableParts } from './table-batches.ts';
 import { applyFinish, restoreSurfaceUVs, type Finishes } from './surfaces.ts';
 import { FELT_Y, TABLE_HALF_D, TABLE_HALF_W } from '../sim/constants.ts';
 
@@ -117,6 +118,7 @@ export function patchCyclesLightmapMaterial(
     `felt_cycles_lm_v3_${mat.name}_${isFelt ? 'f' : cabinetFloor ? 'floor' : insidePocket ? 'well' : isLeather ? 'l' : isBrass ? 'b' : isMahogany ? 'm' : isWall ? 'w' : 's'}`;
   mat.onBeforeCompile = (shader, renderer) => {
     if (prevCompile) prevCompile(shader, renderer);
+    guardPointLights(shader);
 
     if (insidePocket) {
       // The live lamp cannot reach the bottom of the narrow leather return.
@@ -381,6 +383,17 @@ export function applyCyclesLightmapsToParlor(
       obj.material = applyMat(obj.material);
     }
   });
+
+  // Three sorts opaque meshes by material before depth. Keep the moving
+  // balls and cue at order 0 so they can occlude the table, then the room.
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || obj.renderOrder !== 0) return;
+    const mat = obj.material;
+    if (Array.isArray(mat) || mat.transparent || !mat.depthWrite || !mat.depthTest) return;
+    if (mat instanceof THREE.MeshPhysicalMaterial && mat.transmission > 0) return;
+    obj.renderOrder = obj.name.startsWith('Hero_') ? 1 : 2;
+  });
+  batchTableParts(root);
 
   return { lampMeshes, windowMaterial, finishes };
 }

@@ -108,6 +108,30 @@ export interface AimPrediction {
   hitPocketId: string | null;
 }
 
+interface Preview extends ShotInput {
+  practice: boolean;
+  shotIndex: number;
+  mercuryUsed: boolean;
+  nextBallId: number;
+  layout: BallState[];
+  sim: BilliardsSim;
+  prediction: AimPrediction;
+}
+
+// Ball in hand, practice and the public simulation API can edit a ball in
+// place. Compare the physical state, without serializing the rack each frame.
+function sameLayout(current: BallState[], saved: BallState[]): boolean {
+  if (current.length !== saved.length) return false;
+  for (let i = 0; i < current.length; i++) {
+    const a = current[i], b = saved[i];
+    if (a.id !== b.id || a.kind !== b.kind || a.x !== b.x || a.z !== b.z ||
+        a.vx !== b.vx || a.vz !== b.vz || a.wx !== b.wx || a.wy !== b.wy || a.wz !== b.wz ||
+        a.radius !== b.radius || a.mass !== b.mass || a.potted !== b.potted ||
+        a.shattered !== b.shattered || a.lifeRemaining !== b.lifeRemaining) return false;
+  }
+  return true;
+}
+
 export type SimEvent =
   | { type: 'cue_strike'; x: number; z: number; power: number; heavyBreak: boolean }
   | { type: 'ball_hit'; x: number; z: number; speed: number; ballA: number; ballB: number; ironImpact: boolean }
@@ -202,7 +226,10 @@ export class BilliardsSim {
   private pendingEvents: SimEvent[] = [];
   private lastImpact = new Map<string, number>();
   private guide: ShotGuide | null = null;
-  private preview: { key: string; prediction: AimPrediction } | null = null;
+  private preview: Preview | null = null;
+  private previewOnly = false;
+  private readonly liveBalls: BallState[] = [];
+  private readonly brokenGlass: { ball: BallState; impactVx: number; impactVz: number }[] = [];
 
   constructor(seed: number = 0x1898f317, isDaily: boolean = false) {
     this.seed = seed >>> 0;
@@ -245,7 +272,7 @@ export class BilliardsSim {
   }
 
   private emit(ev: SimEvent): void {
-    this.pendingEvents.push(ev);
+    if (!this.previewOnly) this.pendingEvents.push(ev);
   }
 
   getCueBall(): BallState {
@@ -549,7 +576,8 @@ export class BilliardsSim {
     this.lastImpact.clear();
     this.drawTrail = [];
     this.drawTrailLength = 0;
-    this.recordingDrawTrail = this.hasRelic('velvet_draw') && topSpin <= -0.25;
+    // The draw trail only awards chips. It cannot change a predicted path.
+    this.recordingDrawTrail = !this.previewOnly && this.hasRelic('velvet_draw') && topSpin <= -0.25;
     if (this.recordingDrawTrail) {
       this.drawTrail.push({ x: cue.x, z: cue.z });
     }
@@ -605,13 +633,21 @@ export class BilliardsSim {
 
   private substep(dt: number): void {
     this.shotElapsed += dt;
+    // Snapshot membership before any collision spawns a twin or glass shards.
+    const live = this.liveBalls;
+    let count = 0;
     for (const b of this.balls) {
-      if (b.kind === 'shard' && !b.potted && !b.shattered) {
+      if (b.potted || b.shattered) continue;
+      if (b.kind === 'shard') {
         b.lifeRemaining -= dt;
-        if (b.lifeRemaining <= 0) b.shattered = true;
+        if (b.lifeRemaining <= 0) {
+          b.shattered = true;
+          continue;
+        }
       }
+      live[count++] = b;
     }
-    const live = this.balls.filter((b) => !b.potted && !b.shattered);
+    live.length = count;
     // Magnet pairs exchange equal and opposite impulses. Fade out the force
     // at low speeds so a cluster does not tow itself indefinitely.
     for (const mag of live) {
@@ -768,7 +804,8 @@ export class BilliardsSim {
   }
 
   private moveBalls(live: BallState[], dt: number): void {
-    const broken: { ball: BallState; impactVx: number; impactVz: number }[] = [];
+    const broken = this.brokenGlass;
+    broken.length = 0;
     separateOverlaps(live, this.bumper);
     let remaining = dt;
     // Bound the work in pathological stacks of touching balls. If they jam,
@@ -839,13 +876,12 @@ export class BilliardsSim {
     const cueBall = a.kind === 'cue' ? a : b.kind === 'cue' ? b : null;
     const otherBall = cueBall === a ? b : cueBall === b ? a : null;
     if (cueBall && otherBall && otherBall.kind !== 'phantom' && otherBall.kind !== 'shard') {
-      const previouslyTouchedCount = this.balls.filter((x) => x.touchedByCueThisShot).length;
       if (!otherBall.touchedByCueThisShot) {
-        otherBall.touchedByCueThisShot = true;
-        if (previouslyTouchedCount >= 1 && !this.caromTriggeredThisShot) {
+        if (!this.caromTriggeredThisShot && this.balls.some(x => x.touchedByCueThisShot)) {
           this.caromTriggeredThisShot = true;
           this.shotChips += REMIX.scoring.caromChips;
         }
+        otherBall.touchedByCueThisShot = true;
       }
 
       // Cast-Iron Break relic radial shockwave on first contact of shot #1!
@@ -952,8 +988,8 @@ export class BilliardsSim {
     ball.wz = 0;
     ball.dropProgress = 0;
 
-    // Phantom Twin vanishes harmlessly if pocketed (never counts as scratch!)
-    if (ball.kind === 'phantom') {
+    // A preview only needs the drop and pocket ID. The twin never scores.
+    if (this.previewOnly || ball.kind === 'phantom') {
       return;
     }
 
@@ -1242,16 +1278,27 @@ export class BilliardsSim {
    * horizon and retain only the last aim, so a stationary mouse costs no ticks.
    * The layout is public and practice can move balls between requests. */
   predictShot(angle: number, power = 0.55, topSpin = 0, sideSpin = 0, practice = false): AimPrediction {
-    const key = [
-      angle, power, topSpin, sideSpin, practice, this.shotIndexInRack, this.mercuryUsedThisRack,
-      this.relics, this.bumper?.x, this.bumper?.z, this.bumper?.radius,
-      ...this.balls.map(b => [b.id, b.kind, b.x, b.z, b.vx, b.vz, b.wx, b.wy, b.wz,
-        b.radius, b.mass, b.potted, b.shattered]),
-    ].join('|');
-    if (this.preview?.key === key) return this.preview.prediction;
+    const prev = this.preview;
+    const layout = prev && sameLayout(this.balls, prev.layout)
+      ? prev.layout : this.balls.map(b => ({ ...b }));
+    if (prev && layout === prev.layout && angle === prev.angle && power === prev.power &&
+        topSpin === prev.topSpin && sideSpin === prev.sideSpin && practice === prev.practice &&
+        this.shotIndexInRack === prev.shotIndex && this.mercuryUsedThisRack === prev.mercuryUsed &&
+        this.nextBallId === prev.nextBallId && this.bumper?.x === prev.sim.bumper?.x &&
+        this.bumper?.z === prev.sim.bumper?.z && this.bumper?.radius === prev.sim.bumper?.radius &&
+        this.relics.length === prev.sim.relics.length &&
+        this.relics.every((id, i) => id === prev.sim.relics[i])) return prev.prediction;
 
-    const sim = new BilliardsSim(this.seed, this.isDaily);
-    sim.balls = this.balls.map(b => ({ ...b }));
+    // Keep a separate solver per table. Restore the starting bodies in order
+    // and discard any extra twins or shards left over from the previous aim.
+    const sim = prev?.sim ?? new BilliardsSim(this.seed, this.isDaily);
+    sim.previewOnly = true;
+    sim.phase = 'aiming';
+    for (let i = 0; i < layout.length; ++i) {
+      if (sim.balls[i]) Object.assign(sim.balls[i], layout[i]);
+      else sim.balls.push({ ...layout[i] });
+    }
+    sim.balls.length = layout.length;
     sim.bumper = this.bumper && { ...this.bumper };
     sim.relics = [...this.relics];
     sim.shotIndexInRack = this.shotIndexInRack;
@@ -1265,7 +1312,11 @@ export class BilliardsSim {
       sim.substep(SUBSTEP_DT);
       if (guide.sample(tick === maxTicks)) break;
     }
-    this.preview = { key, prediction: guide.result };
+    sim.guide = null;
+    // Each guide owns its path points, so later aims cannot mutate old paths.
+    this.preview = { angle, power, topSpin, sideSpin, practice, layout, sim,
+      shotIndex: this.shotIndexInRack, mercuryUsed: this.mercuryUsedThisRack,
+      nextBallId: this.nextBallId, prediction: guide.result };
     return guide.result;
   }
 }

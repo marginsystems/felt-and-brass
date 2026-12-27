@@ -189,7 +189,17 @@ export async function touch(page, snap) {
   await tap('btn-play-run');
   await snap('retina-aim',1350);
   await tap('btn-cam-toggle');
-  await snap('retina-overhead',350);
+  // The plan camera reserves the first 56 CSS pixels above the cushions.
+  for (const [width,height,name] of [[844,390,'retina-overhead'],[480,270,'compact-run'],[667,375,'wide-run']]) {
+    await page.setViewportSize({width,height});
+    await snap(name,350);
+    const score = await page.locator('.plaque-score').boundingBox();
+    const shots = await page.locator('.plaque-shots').boundingBox();
+    assert.ok(score.x >= 104 && score.y + score.height <= 56, name + ' score covers arcade or table');
+    assert.ok(score.x + score.width <= shots.x && shots.x + shots.width <= width, name + ' controls overlap');
+    assert.ok(shots.y + shots.height <= 56, name + ' controls cover table');
+    assert.ok((await page.locator('.shot-pip').first().boundingBox()).width >= 6, name + ' shots too small');
+  }
   assert.deepEqual(await page.evaluate(()=>window.scores),[]);
   console.log('Touch, cancellation, rotate, score isolation and 2x resolution verified.');
 }

@@ -1615,3 +1615,34 @@ button:focus-visible, a:focus-visible { outline: 2px solid #fff6c5; outline-offs
   .bottom-left-cluster, .plaque-power { width: min(32vw, 155px); }
   .can-aim #fine-aim { left: 55%; }
 }
+
+/* A compact overhead camera reserves 56px above the rails. Fit the score
+   and shot controls into that row, leaving the arcade chip at the left. */
+@media (max-height: 480px) and (min-aspect-ratio: 9/10) {
+  .hud.overhead:not(.practice, .ghost) {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    padding: max(6px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+      0 calc(104px + env(safe-area-inset-left));
+  }
+  .overhead:not(.practice, .ghost) :is(.plaque-score, .plaque-shots) { position: static; }
+  .overhead:not(.practice, .ghost) .plaque-score {
+    flex: 1 1 auto;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 3px 10px;
+    min-width: min-content;
+    max-width: 362px;
+    width: auto;
+    padding-block: 5px;
+  }
+  .overhead:not(.practice, .ghost) .plaque-score .plaque-header { grid-area: 1 / 2; min-width: 0; }
+  .overhead:not(.practice, .ghost) .score-row { grid-area: 1 / 1; }
+  .overhead:not(.practice, .ghost) .progress-rail { height: 3px; }
+  .overhead:not(.practice, .ghost) .plaque-shots { margin-left: auto; min-width: 0; }
+}
+@media (max-height: 480px) and (min-aspect-ratio: 9/10) and (max-width: 660px) {
+  .overhead:not(.practice, .ghost) .plaque-score .plaque-header { display: none; }
+  .overhead:not(.practice, .ghost) .plaque-score { max-width: 146px; grid-template-columns: auto; }
+  .overhead:not(.practice, .ghost) .plaque-score .progress-rail { width: 100%; }
+}

@@ -1,5 +1,6 @@
 import { Mesh, PerspectiveCamera, SphereGeometry, Vector3 } from 'three';
 import { BALL_RADIUS } from '../sim/constants.ts';
+import { disposeGeometry, type DisposeTracker } from './lifecycle.ts';
 
 /** Select tessellation by projected size, including the extra magnification
  * off axis. The 36×28 sphere's worst chord error at a radius of 36 pixels
@@ -22,5 +23,15 @@ export class BallDetail {
     // Hysteresis keeps a slow dolly or a small camera shake from alternating meshes.
     const limit = mesh.geometry === this.distant ? 36 : 30;
     mesh.geometry = pixels <= limit ? this.distant : this.close;
+  }
+
+  dispose(seen?: DisposeTracker): void {
+    if (seen) {
+      disposeGeometry(this.close, seen);
+      disposeGeometry(this.distant, seen);
+    } else {
+      this.close.dispose();
+      this.distant.dispose();
+    }
   }
 }

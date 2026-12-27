@@ -433,6 +433,7 @@ export function createPostPipeline(
   }
 
   let smoothFocus = 2.4;
+  let disposed = false;
 
   return {
     inspect() {
@@ -498,10 +499,13 @@ export function createPostPipeline(
     },
 
     dispose() {
+      if (disposed) return;
+      disposed = true;
       bokehPass.dispose();
       bloomPass?.dispose();
       edgePass?.dispose();
       filmPass.dispose();
+      depthTexture.dispose();
       sceneRT.dispose();
       focused.dispose();
       filtered?.dispose();

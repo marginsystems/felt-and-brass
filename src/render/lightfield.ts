@@ -80,16 +80,16 @@ export function disposeParlorLightfield(): void {
   uniforms.uParlorReflections.value = null;
 }
 
-async function binary(name: string) {
-  const response = await fetch('./lightfield/' + name + '.bin');
+async function binary(name: string, signal?: AbortSignal) {
+  const response = await fetch('./lightfield/' + name + '.bin', signal ? { signal } : undefined);
   if (!response.ok) throw new Error('Unable to load ' + name + ' (' + response.status + ')');
   return response.arrayBuffer();
 }
 
 /** Shared by all dynamic materials. Keep the room HDR and legacy volume if a file is unavailable. */
-export function loadParlorLightfield(): Promise<boolean> {
+export function loadParlorLightfield(signal?: AbortSignal): Promise<boolean> {
   if (pending) return pending;
-  const request: Promise<boolean> = Promise.all([binary('diffuse'), binary('reflections')])
+  const request: Promise<boolean> = Promise.all([binary('diffuse', signal), binary('reflections', signal)])
     .then(([probes, atlas]) => {
       if (pending !== request) return false;
       const { diffuse, specular } = createTableTextures(probes, atlas);
@@ -101,7 +101,9 @@ export function loadParlorLightfield(): Promise<boolean> {
     .catch((error: unknown) => {
       if (pending === request) {
         pending = null;
-        console.warn('[Felt & Brass] Using the room environment without table probes', error);
+        if (!signal?.aborted) {
+          console.warn('[Felt & Brass] Using the room environment without table probes', error);
+        }
       }
       return false;
     });

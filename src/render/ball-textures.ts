@@ -3,6 +3,7 @@ import { REMIX } from '../remix.config.ts';
 import type { BallKind } from '../sim/billiards-sim.ts';
 import { patchParlorBounceMaterial } from './parlor-bounce.ts';
 import { applyFinish, type Finishes } from './surfaces.ts';
+import { disposeMaterial, disposeTexture, type DisposeTracker } from './lifecycle.ts';
 
 const IVORY = REMIX.balls.ivory;
 
@@ -269,6 +270,7 @@ function buildObsidianTextures(): { map: THREE.CanvasTexture; emissiveMap: THREE
 export class BallMaterialLibrary {
   private readonly cache = new Map<string, THREE.Material>();
   private readonly numbers = buildNumbers();
+  private readonly ownTextures = new Set<THREE.Texture>([this.numbers]);
   private finishes: Finishes = { anisotropy: 1 };
 
   setFinishes(finishes: Finishes): void {
@@ -373,6 +375,9 @@ export class BallMaterialLibrary {
     }
 
     mat.name = 'Ball_' + key;
+    for (const tex of [mat.map, mat.emissiveMap]) {
+      if (tex) this.ownTextures.add(tex);
+    }
     const metal = kind === 'iron8' || kind === 'magnet' || kind === 'gold';
     applyFinish(mat, metal ? this.finishes.brass : this.finishes.polish, kind === 'iron8' ? 0.65 : 0.23);
     mat.clearcoatRoughnessMap = mat.roughnessMap;
@@ -396,5 +401,18 @@ export class BallMaterialLibrary {
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 128, 128);
     return finalizeTexture(c, true);
+  }
+
+  dispose(seen?: DisposeTracker): void {
+    for (const tex of this.ownTextures) {
+      if (seen) disposeTexture(tex, seen);
+      else tex.dispose();
+    }
+    for (const mat of this.cache.values()) {
+      if (seen) disposeMaterial(mat, seen);
+      else mat.dispose();
+    }
+    this.ownTextures.clear();
+    this.cache.clear();
   }
 }

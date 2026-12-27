@@ -35,6 +35,13 @@ import { buildParlorBounceScene } from './render/parlor-bounce-scene.ts';
 import { createPostPipeline, type PostPipeline } from './render/post-pipeline.ts';
 import type { ParlorManifest } from './render/types.ts';
 import { ParlorVfxSystem } from './render/vfx.ts';
+import {
+  AppLifecycle,
+  createDisposeTracker,
+  disposeObject3D,
+  disposeParlorGpu,
+  disposeTexture,
+} from './render/lifecycle.ts';
 import { setLabel } from './ui/label.ts';
 import { ShotSchool } from './ui/school.ts';
 import { loadParlorLightfield, setLightfieldEnabled, disposeParlorLightfield } from './render/lightfield.ts';
@@ -148,6 +155,11 @@ class FeltAndBrassApp {
   private readonly school = new ShotSchool(this.marks,
     (index, keepAim) => this.playDrill(index, keepAim), () => this.returnToTitle(), () => this.resetControls());
   private readonly bounce: ParlorBounceController;
+  private readonly lifecycle: AppLifecycle;
+  private readonly listenerAbort = new AbortController();
+  private streetRequest: AbortController | null = null;
+  private dracoLoader: DRACOLoader | null = null;
+  private layoutObserver: ResizeObserver | null = null;
 
   private vfx!: ParlorVfxSystem;
   private camRig!: ParlorCameraRig;
@@ -264,10 +276,29 @@ class FeltAndBrassApp {
 
     // Kick off async 2.5D GPU lightfield bake immediately on a background Web Worker
     this.bounce = createParlorBounceController(buildParlorBounceScene());
-    window.addEventListener('pagehide', (e) => {
-      if (e.persisted) return;
-      this.bounce.dispose();
-      disposeParlorLightfield();
+    this.lifecycle = new AppLifecycle({
+      canvas: this.renderer.domElement,
+      doc: document,
+      win: window,
+      requestFrame: (cb) => requestAnimationFrame(cb),
+      cancelFrame: (id) => cancelAnimationFrame(id),
+      onFrame: this.renderFrame,
+      onPause: () => {
+        this.resetControls();
+        this.lastTime = null;
+      },
+      onResume: () => {
+        this.resetControls();
+        this.lastTime = null;
+        this.needsRedraw = true;
+      },
+      onContextRestored: () => {
+        // Every runtime texture (room CubeUV, lightfield, bounce volume, street HDR,
+        // lightmaps, ball canvases) retains its CPU backing data and re-uploads once
+        // Three.js resets GL state, so only the manual shadow map needs a refresh.
+        this.renderer.shadowMap.needsUpdate = true;
+      },
+      onDispose: () => this.teardownResources(),
     });
 
     // Initialize initial rack immediately for live beauty title view!
@@ -310,18 +341,75 @@ class FeltAndBrassApp {
     this.showBestRun();
   }
 
+  dispose(): void {
+    this.lifecycle.dispose();
+  }
+
+  private teardownResources(): void {
+    this.listenerAbort.abort();
+    this.layoutObserver?.disconnect();
+    this.layoutObserver = null;
+    this.streetRequest?.abort();
+    this.streetRequest = null;
+    this.dracoLoader?.dispose();
+    this.dracoLoader = null;
+    this.resetControls();
+    this.lastTime = null;
+    this.ballVisuals.clear();
+
+    const windowMaterial = this.windowMaterial;
+    this.windowMaterial = null;
+
+    disposeParlorGpu({
+      scene: this.scene,
+      renderer: this.renderer,
+      post: this.post,
+      bounce: this.bounce,
+      disposeLightfield: disposeParlorLightfield,
+      windowMaterial,
+      numbered: this.numbered ?? null,
+      cueRig: this.cueRig,
+      vfx: this.vfx ?? null,
+      ballMatLib: this.ballMatLib,
+      detail: this.detail,
+      shardGeo: this.shardGeo,
+      audio: this.audio,
+    });
+  }
+
   private async loadParlorAssets(): Promise<void> {
+    if (this.lifecycle.disposed) return;
     const streetRequest = new AbortController();
+    this.streetRequest = streetRequest;
+    let dracoLoader: DRACOLoader | null = null;
+    let loadedRoot: THREE.Object3D | null = null;
+    let loadedEnv: THREE.DataTexture | null = null;
+    let loadedStreet: THREE.DataTexture | null = null;
+    let loadedMaps: Record<string, THREE.Texture> | null = null;
+    const disposePendingLoads = () => {
+      const seen = createDisposeTracker();
+      disposeTexture(loadedEnv, seen);
+      disposeTexture(loadedStreet, seen);
+      if (loadedMaps) {
+        for (const tex of Object.values(loadedMaps)) disposeTexture(tex, seen);
+      }
+      if (loadedRoot) disposeObject3D(loadedRoot, seen);
+      loadedRoot = null;
+      loadedEnv = null;
+      loadedStreet = null;
+      loadedMaps = null;
+    };
     try {
       this.setLoading(6, 'Opening the parlor…');
-      const manifestLoad = fetch('./parlor_manifest.json').then(response => {
+      const manifestLoad = fetch('./parlor_manifest.json', { signal: streetRequest.signal }).then(response => {
         if (!response.ok) throw new Error(`Unable to load parlor manifest (${response.status})`);
         return response.json() as Promise<ParlorManifest>;
       });
 
       // Load the room, lightmaps and HDR data concurrently.
       const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-      const dracoLoader = new DRACOLoader();
+      dracoLoader = new DRACOLoader();
+      this.dracoLoader = dracoLoader;
       dracoLoader.setDecoderPath('./draco/');
       // Each Draco worker owns a WASM heap. Keep room for the decoded textures.
       if (TOUCH || navigator.hardwareConcurrency <= 4) dracoLoader.setWorkerLimit(2);
@@ -343,27 +431,67 @@ class FeltAndBrassApp {
       // Only the GLB and lightmaps depend on the manifest. Start the large
       // panorama and reflection transfers on the first network round trip.
       const streetLoad = fetch('./skies/parlor/cobblestone_street_night_4k.hdr', { signal: streetRequest.signal })
-        .then(response => readStreet(response, fraction => update('street', fraction)));
-      const hdrLoad = loadRoomEnvironment()
-        .then(hdr => { update('lamps', 1); return hdr; });
-      const lightfield = loadParlorLightfield().then(ready => { update('field', 1); return ready; });
+        .then(response => readStreet(response, fraction => update('street', fraction)))
+        .then(tex => {
+          if (this.lifecycle.disposed) tex.dispose();
+          else loadedStreet = tex;
+          return tex;
+        });
+      const hdrLoad = loadRoomEnvironment(streetRequest.signal)
+        .then(hdr => {
+          if (this.lifecycle.disposed) hdr.dispose();
+          else {
+            loadedEnv = hdr;
+            update('lamps', 1);
+          }
+          return hdr;
+        });
+      const lightfield = loadParlorLightfield(streetRequest.signal).then(ready => { update('field', 1); return ready; });
       // Release the decoder pool and GLTF parser cache as soon as the scene
       // is available, even when the sky or probes are still streaming.
+      const activeDraco = dracoLoader;
       const roomLoad = manifestLoad
         .then(manifest => gltfLoader.loadAsync(manifest.glb, e => {
           update('room', Math.min(0.96, e.loaded / (e.total || 15900000)));
         }))
-        .then(gltf => { update('room', 1); return gltf.scene; })
-        .finally(() => dracoLoader.dispose());
-      const lightmapLoad = manifestLoad.then(manifest =>
-        loadCyclesLightMaps(manifest, maxAniso, (done, total) => update('maps', done / total)));
+        .then(gltf => {
+          if (this.lifecycle.disposed) disposeObject3D(gltf.scene);
+          else {
+            loadedRoot = gltf.scene;
+            update('room', 1);
+          }
+          return gltf.scene;
+        })
+        .finally(() => {
+          activeDraco.dispose();
+          if (this.dracoLoader === activeDraco) this.dracoLoader = null;
+        });
+      const lightmapLoad = manifestLoad
+        .then(manifest => loadCyclesLightMaps(manifest, maxAniso, (done, total) => update('maps', done / total)))
+        .then(maps => {
+          if (this.lifecycle.disposed) {
+            const seen = createDisposeTracker();
+            for (const tex of Object.values(maps)) disposeTexture(tex, seen);
+          } else {
+            loadedMaps = maps;
+          }
+          return maps;
+        });
       const [manifest, parlorRoot, lightmaps, environment, street, ready] = await Promise.all([
         manifestLoad, roomLoad, lightmapLoad, hdrLoad, streetLoad, lightfield,
       ]);
 
+      if (this.lifecycle.disposed) {
+        disposePendingLoads();
+        disposeParlorLightfield();
+        return;
+      }
+
       // The offline CubeUV atlas works even without float color attachments.
       this.scene.environment = environment;
+      loadedEnv = null;
       const { lampMeshes, windowMaterial, finishes } = applyCyclesLightmapsToParlor(parlorRoot, manifest, lightmaps);
+      loadedMaps = null;
       this.ballMatLib.setFinishes(finishes);
       const resin = this.ballMatLib.getMaterial('solid');
       this.reflections.attach(resin);
@@ -376,8 +504,10 @@ class FeltAndBrassApp {
         gl.getExtension('EXT_color_buffer_half_float')), maxAniso);
       if (windowMaterial) windowMaterial.uniforms.uStreet.value = street;
       else street.dispose();
+      loadedStreet = null;
       this.windowMaterial = windowMaterial;
       this.scene.add(parlorRoot);
+      loadedRoot = null;
       // GLB fixtures never move. Camera changes only toggle the pendant's
       // visibility. Leave the cue, balls, live lights and VFX dynamic.
       parlorRoot.updateWorldMatrix(true, true);
@@ -411,19 +541,17 @@ class FeltAndBrassApp {
         this.numbered.finish();
         if (shadow.changed(casters)) this.renderer.shadowMap.needsUpdate = true;
       };
-      this.canvas.addEventListener('webglcontextrestored', () => {
-        this.renderer.shadowMap.needsUpdate = true;
-        this.needsRedraw = true;
-      });
       this.camRig = new ParlorCameraRig(this.camera, lampMeshes);
       const topBar = this.elHud.querySelector<HTMLElement>('.table-top')!;
       const bottomBar = this.elHud.querySelector<HTMLElement>('.table-bottom')!;
       // Only measure on layout changes. Desktop wrappers use display:contents.
       const fit = new ResizeObserver(() => {
+        if (this.lifecycle.disposed) return;
         this.camRig.tableInsets = topBar.offsetHeight
           ? { top: topBar.offsetHeight, bottom: bottomBar.offsetHeight } : null;
         this.needsRedraw = true;
       });
+      this.layoutObserver = fit;
       fit.observe(topBar);
       fit.observe(bottomBar);
 
@@ -434,6 +562,7 @@ class FeltAndBrassApp {
 
       this.setLoading(92, 'Chalking the cue…');
       await this.post.warmUp();
+      if (this.lifecycle.disposed) return;
 
       this.setLoading(100, 'Welcome to the Velvet Parlor');
       this.isLoaded = true;
@@ -442,10 +571,18 @@ class FeltAndBrassApp {
       this.elLoading.classList.add('hidden');
       this.elTitle.classList.remove('hidden');
 
-      requestAnimationFrame(this.loop);
+      this.lifecycle.start();
     } catch (err) {
       streetRequest.abort();
+      disposePendingLoads();
+      if (this.lifecycle.disposed) return;
       loadingFailed(err);
+    } finally {
+      if (this.streetRequest === streetRequest) this.streetRequest = null;
+      if (dracoLoader && this.dracoLoader === dracoLoader) {
+        dracoLoader.dispose();
+        this.dracoLoader = null;
+      }
     }
   }
 
@@ -1328,6 +1465,7 @@ class FeltAndBrassApp {
   }
 
   private bindInputEvents(): void {
+    const { signal } = this.listenerAbort;
     window.addEventListener('resize', () => {
       // Never release a pull measured against the previous orientation.
       if (this.pointerId !== null || this.powerPointer !== null) this.cancelPullback();
@@ -1338,7 +1476,7 @@ class FeltAndBrassApp {
       this.renderer.setSize(window.innerWidth, window.innerHeight);
       this.post.setSize(window.innerWidth, window.innerHeight, pr);
       this.needsRedraw = true;
-    });
+    }, { signal });
 
     this.canvas.addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -1493,13 +1631,9 @@ class FeltAndBrassApp {
         this.lessonPowerHold = 0;
         this.spaceCharging = true;
       }
-    });
+    }, { signal });
 
-    window.addEventListener('blur', () => this.resetControls());
-    document.addEventListener('visibilitychange', () => {
-      this.resetControls();
-      this.lastTime = null;
-    });
+    window.addEventListener('blur', () => this.resetControls(), { signal });
     window.addEventListener('keyup', (e) => {
       this.keysHeld.delete(e.code);
       if (e.code === 'Space' && this.spaceCharging) {
@@ -1510,11 +1644,11 @@ class FeltAndBrassApp {
           this.pullPower = 0;
         }
       }
-    });
+    }, { signal });
   }
 
   private canAimNow(): boolean {
-    return this.isLoaded && !this.isTitle && !this.isPaused && !this.school.choosing &&
+    return this.isLoaded && !this.lifecycle.disposed && !this.lifecycle.isContextLost && !this.isTitle && !this.isPaused && !this.school.choosing &&
       !this.match?.placing && !this.match?.message && !this.school.result && this.sim.phase === 'aiming';
   }
 
@@ -1686,8 +1820,7 @@ class FeltAndBrassApp {
   // MAIN ANIMATION LOOP
   // =========================================================================
 
-  private readonly loop = (now: number): void => {
-    requestAnimationFrame(this.loop);
+  private readonly renderFrame = (now: number): void => {
     const rawDt = frameSeconds(now, this.lastTime);
     this.lastTime = now;
     if (!this.isLoaded) return;

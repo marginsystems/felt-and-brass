@@ -6,6 +6,7 @@ import { BALL_RADIUS, FELT_Y, RAIL_TOP_Y, TABLE_HALF_D, TABLE_HALF_W, TIP_OFFSET
 import type { AimPrediction } from '../sim/billiards-sim.ts';
 import { patchParlorBounceMaterial } from './parlor-bounce.ts';
 import { applyFinish, cueWood, fitCueWood, type Finishes } from './surfaces.ts';
+import { createDisposeTracker, disposeObject3D, type DisposeTracker } from './lifecycle.ts';
 
 /**
  * Handcrafted 2-Piece Inlaid Maple & Ebony Billiard Cue Stick + Honest Chalk Aiming Overlay.
@@ -250,5 +251,10 @@ export class CueAndAimRig {
       this.ghostSphere.visible = false;
       this.contactDot.visible = false;
     }
+  }
+
+  dispose(seen = createDisposeTracker()): void {
+    disposeObject3D(this.group, seen);
+    this.group.clear();
   }
 }

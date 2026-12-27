@@ -4,6 +4,7 @@ import { BUMPER_RADIUS, FELT_Y, MAGNET_RANGE, POCKETS } from '../sim/constants.t
 import type { BallState, BumperPin, Vec2 } from '../sim/billiards-sim.ts';
 import { RELIC_BY_ID, type RelicId } from '../sim/relics.ts';
 import { applyParlorBounceToObject, patchParlorBounceMaterial } from './parlor-bounce.ts';
+import { createDisposeTracker, disposeGeometry, disposeObject3D, type DisposeTracker } from './lifecycle.ts';
 
 interface BurstParticle {
   mesh: THREE.Mesh;
@@ -622,5 +623,18 @@ export class ParlorVfxSystem {
       r.mesh.scale.setScalar(0.03 + r.maxRadius * ease);
       r.mat.uniforms.uProgress.value = t;
     }
+  }
+
+  dispose(seen = createDisposeTracker()): void {
+    disposeObject3D(this.group, seen);
+    disposeGeometry(this.shardGeo, seen);
+    disposeGeometry(this.unitQuadGeo, seen);
+    this.particles.length = 0;
+    this.rings.length = 0;
+    this.puffs.length = 0;
+    this.magnetPool.length = 0;
+    this.relicTrayGroup.clear();
+    this.group.clear();
+    this.renderedRelicKey = '';
   }
 }

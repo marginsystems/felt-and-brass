@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { REMIX } from '../remix.config.ts';
 import type { BallDetail } from './ball-detail.ts';
+import { disposeGeometry, disposeMaterial, type DisposeTracker } from './lifecycle.ts';
 
 // Both the main view and the key shadow see the same rotations, geometry
 // and tessellation. Only instance transforms and paint vary within a batch.
@@ -84,5 +85,24 @@ export class NumberedBalls extends THREE.Group {
   finish() {
     for (const batch of this.close) batch.finish();
     for (const batch of this.distant) batch.finish();
+  }
+
+  dispose(seen?: DisposeTracker): void {
+    for (const batch of [...this.close, ...this.distant]) {
+      if (seen) {
+        disposeGeometry(batch.geometry, seen);
+        disposeMaterial(batch.material, seen);
+        if (!seen.objects.has(batch)) {
+          seen.objects.add(batch);
+          batch.dispose();
+        }
+      } else {
+        batch.geometry.dispose();
+        batch.dispose();
+      }
+    }
+    this.close.length = 0;
+    this.distant.length = 0;
+    this.clear();
   }
 }

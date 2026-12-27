@@ -19,7 +19,9 @@ export class ParlorAudio {
   private masterGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private roomGain: GainNode | null = null;
+  private roomSource: AudioBufferSourceNode | null = null;
   private muted: boolean = false;
+  private disposed: boolean = false;
   private lastClackAt: number = 0;
 
   isMuted(): boolean {
@@ -27,7 +29,7 @@ export class ParlorAudio {
   }
 
   unlock(): void {
-    if (this.muted) return;
+    if (this.muted || this.disposed) return;
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
@@ -84,7 +86,34 @@ export class ParlorAudio {
     src.connect(filter);
     filter.connect(this.roomGain);
     this.roomGain.connect(this.masterGain);
+    this.roomSource = src;
     src.start();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    try {
+      this.roomSource?.stop();
+    } catch {
+      // Source may already be stopped.
+    }
+    try {
+      this.roomSource?.disconnect();
+      this.roomGain?.disconnect();
+      this.masterGain?.disconnect();
+    } catch {
+      // Ignore disconnect errors during teardown.
+    }
+    const ctx = this.ctx;
+    this.roomSource = null;
+    this.roomGain = null;
+    this.masterGain = null;
+    this.noiseBuffer = null;
+    this.ctx = null;
+    if (ctx && ctx.state !== 'closed') {
+      void ctx.close().catch(() => {});
+    }
   }
 
   /** Maple cue tip impact + chalk whisper + deep break thump. */

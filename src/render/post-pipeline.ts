@@ -314,7 +314,7 @@ class LensBloom extends UnrealBloomPass {
 }
 
 export interface PostPipeline {
-  inspect: () => { width: number; height: number; samples: number; complete: boolean; mode: string };
+  inspect: () => { width: number; height: number; samples: number; depthBits: number; canvasDepth: boolean; complete: boolean; mode: string };
   render: (time: number, dt: number, focusDistance: number, isOverhead: boolean, slowMoAmount: number, title?: boolean) => void;
   setSize: (width: number, height: number, pixelRatio: number) => void;
   /** Compiles every material, hidden ones included, and draws one full frame, so play never waits for a shader. */
@@ -415,8 +415,10 @@ export function createPostPipeline(
       renderer.setRenderTarget(sceneRT);
       const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
       const actual = gl.getParameter(gl.SAMPLES);
+      const depthBits = gl.getParameter(gl.DEPTH_BITS);
       renderer.setRenderTarget(previous);
-      return { width: sceneRT.width, height: sceneRT.height, samples: actual, complete,
+      const canvasDepth = gl.getContextAttributes()?.depth ?? false;
+      return { width: sceneRT.width, height: sceneRT.height, samples: actual, depthBits, canvasDepth, complete,
         mode: samples ? 'MSAA' : scale > 1 ? 'SSAA + ' + filterName : filterName };
     },
     async warmUp() {

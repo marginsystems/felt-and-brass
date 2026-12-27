@@ -4,12 +4,23 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 // Only fixed fittings in the parlor export. The pendant meshes are hidden
 // individually by the camera, even when they share the same brass material.
 const fitting = /^Hero_(?:PocketWell|PocketBase|Cushion|Rail|Sight|BrassCorner|BrassSide|ApronWall|ApronBrass|ApronPanel|MakerPlaque|LegWood|LegFoot|LegCap)/;
+// Keep trim on each wall separate for close-up views. In particular, never
+// combine ceiling beams or the far wall with furniture around the table.
+function batchRegion(name: string) {
+  if (fitting.test(name)) return 'table';
+  const trim = /^Arch_(?:Wainscot|WainPanel|ChairRail|Baseboard|Crown)([NSEW])/.exec(name);
+  if (trim) return trim[1];
+  if (/^Arch_(?:Win|North)/.test(name)) return 'N';
+  if (name.startsWith('Arch_Beam')) return 'ceiling';
+  return null;
+}
+
 const identity = new THREE.Matrix4();
 const layout = { position: 3, normal: 3, uv: 2, uv1: 2 };
 
 function canBatch(mesh: THREE.Mesh): mesh is THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial> {
   const { geometry, material } = mesh;
-  if (!fitting.test(mesh.name) || mesh.constructor !== THREE.Mesh || mesh.children.length || mesh.animations.length) return false;
+  if (mesh.constructor !== THREE.Mesh || mesh.children.length || mesh.animations.length) return false;
   if (!(material instanceof THREE.MeshStandardMaterial) || !material.lightMap || material.transparent ||
       !material.depthWrite || !material.depthTest || (material instanceof THREE.MeshPhysicalMaterial && material.transmission > 0)) return false;
   if (mesh.customDepthMaterial || mesh.customDistanceMaterial || !mesh.matrixWorldAutoUpdate ||
@@ -34,7 +45,9 @@ export function batchTableParts(root: THREE.Object3D): void {
   root.updateWorldMatrix(true, true);
   root.traverseVisible(mesh => {
     if (!(mesh instanceof THREE.Mesh) || !mesh.parent || !canBatch(mesh)) return;
-    const key = [mesh.parent.id, mesh.material.uuid, mesh.castShadow, mesh.receiveShadow,
+    const region = batchRegion(mesh.name);
+    if (!region) return;
+    const key = [region, mesh.parent.id, mesh.material.uuid, mesh.castShadow, mesh.receiveShadow,
       mesh.layers.mask, mesh.renderOrder, mesh.frustumCulled].join(':');
     const parts = batches.get(key);
     if (parts) parts.push(mesh);

@@ -34,8 +34,9 @@ try {
   const args = processServer.process().spawnargs;
   if (!args.includes('--mute-audio')) throw Error('Need muted Chrome');
   browser = await chromium.connect(processServer.wsEndpoint());
+  const viewport = process.env.LANDSCAPE ? {width:844,height:390} : {width:390,height:844};
   const page = await browser.newPage(process.env.MOBILE
-    ? {viewport:{width:390,height:844}, isMobile:true, hasTouch:true, deviceScaleFactor:2}
+    ? {viewport, isMobile:true, hasTouch:true, deviceScaleFactor:Number(process.env.DPR || 2)}
     : {viewport:{width:1366,height:768}});
   page.setDefaultTimeout(100000);
   page.on('pageerror',e=>{ errors.push(e.message); console.error(e.message); });
@@ -64,6 +65,7 @@ try {
   rootUrl.searchParams.set('mute','1');
   if (process.env.LIMITED_GL) await page.addInitScript(keepHDR => {
     const gl = WebGL2RenderingContext.prototype;
+    Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 2 });
     const get = gl.getExtension;
     gl.getExtension = function (name) {
       return !keepHDR && /EXT_color_buffer_(half_)?float/i.test(name) ? null : get.call(this, name);
@@ -95,19 +97,26 @@ try {
     const rt = await page.evaluate(()=>window.__FELT__.inspectRender());
     console.log(name,rt.width,rt.height,rt.mode,rt.samples,rt.complete);
     if (!rt.complete || rt.mode==='MSAA' && rt.samples!==4) errors.push('invalid scene target '+name);
+    if (!rt.depthBits || rt.canvasDepth) errors.push('unexpected depth buffers '+name);
+    if (process.env.LIMITED_GL) {
+      const filter = process.env.LIMITED_GL === 'hdr' ? 'SMAA' : 'FXAA';
+      const [w,h] = await page.evaluate(()=>[innerWidth,innerHeight].map(n => Math.floor(n * devicePixelRatio)));
+      if (rt.mode !== 'SSAA + ' + filter || rt.width !== 2*w || rt.height !== 2*h || rt.samples)
+        errors.push('missing spatial fallback '+name);
+    }
   };
   const run = f=>page.evaluate(f);
   if (process.env.LIGHT && !await run(()=>window.__FELT__.lightfieldReady)) throw Error('no lightfield');
   if (process.env.PACING) {
     await (await import('./check-pacing.mjs')).checkPacing(page, out, renderer);
+  } else if (process.env.SMALL_PHONE) {
+    const { mobile } = await import('./check-mobile.mjs');
+    await mobile(page,snap);
   } else if (process.env.LIMITED_GL) {
     await page.setViewportSize({width:640,height:360});
     await page.click('#btn-practice');
     await page.locator('.drill').first().click();
     await snap('fallback',550);
-    const rt = await run(()=>window.__FELT__.inspectRender());
-    const filter = process.env.LIMITED_GL === 'hdr' ? 'SMAA' : 'FXAA';
-    if (rt.mode !== 'SSAA + ' + filter || rt.width !== 1280 || rt.samples) throw Error('missing spatial fallback');
   } else if (process.env.COVER) {
     await page.setViewportSize({width:1600,height:900});
     await run(()=>window.__FELT__.setCleanCoverMode(true,true));
@@ -122,9 +131,6 @@ try {
     await snap('club',320);
     await run(()=>window.__FELT__.setCamera([0.22,0.994,0.35],[0.67,0.853,0],32));
     await snap('brass',160);
-  } else if (process.env.SMALL_PHONE) {
-    const { mobile } = await import('./check-mobile.mjs');
-    await mobile(page,snap);
   } else if (process.env.MOBILE) {
     const { touch } = await import('./check-play.mjs');
     await touch(page,snap);

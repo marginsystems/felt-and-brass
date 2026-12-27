@@ -88,6 +88,14 @@ export class ParlorCameraRig {
       this.shakeStrength = Math.max(0, this.shakeStrength - dt * 0.075);
     }
 
+    // WebKit can expose the new viewport for a frame before the resize
+    // event updates the canvas. Never classify a new frame by the old aspect.
+    const aspect = innerWidth / innerHeight;
+    if (this.camera.aspect !== aspect) {
+      this.camera.aspect = aspect;
+      this.camera.updateProjectionMatrix();
+    }
+
     let targetFov = 46;
     let shiftX = 0, shiftY = 0;
     const previous = this.mode;
@@ -114,9 +122,8 @@ export class ParlorCameraRig {
       this.mode = 'overhead';
       // Look down the long axis on phones. Fit the rails in the space between
       // the controls with a symmetric frustum, including short arcade embeds.
-      const aspect = this.camera.aspect;
       const tall = aspect < 0.9;
-      const w = window.innerWidth, h = window.innerHeight;
+      const w = innerWidth, h = innerHeight;
       const compact = h <= 560;
       // Only desktop has a left lesson column. With measured rows the
       // entire lesson lives inside the top inset, even in landscape.
@@ -210,11 +217,13 @@ export class ParlorCameraRig {
 
     // Cut directly to a plan view. Easing a near-vertical lookAt through
     // the pole spins the cloth under the finger and can reveal a lampshade.
-    const reframe = this.width !== innerWidth || this.height !== innerHeight ||
-      (previous !== this.mode && (state.isTitle || this.mode === 'overhead' || previous === 'overhead'));
+    // Measured HUD insets can arrive a frame later too. Fit the overhead
+    // view immediately so that a resize never eases past a side pocket.
+    const reframe = this.mode === 'overhead' || this.width !== innerWidth || this.height !== innerHeight ||
+      (previous !== this.mode && (state.isTitle || previous === 'overhead'));
     this.width = innerWidth;
     this.height = innerHeight;
-    const smooth = reframe ? 1 : 1 - Math.exp(-dt * (this.mode === 'overhead' ? 11.5 : this.mode === 'cinematic' ? 6.5 : 5.5));
+    const smooth = reframe ? 1 : 1 - Math.exp(-dt * (this.mode === 'cinematic' ? 6.5 : 5.5));
     this.curPos.lerp(this.desiredPos, smooth);
     this.curTarget.lerp(this.desiredTarget, smooth);
 
@@ -229,7 +238,11 @@ export class ParlorCameraRig {
     this.shiftX = reframe ? shiftX : THREE.MathUtils.damp(this.shiftX, shiftX, 12, dt);
     this.shiftY = reframe ? shiftY : THREE.MathUtils.damp(this.shiftY, shiftY, 12, dt);
     if (Math.abs(this.shiftX) + Math.abs(this.shiftY) > 0.1) {
-      this.camera.setViewOffset(innerWidth, innerHeight, -this.shiftX, -this.shiftY, innerWidth, innerHeight);
+      const view = this.camera.view;
+      if (!view?.enabled || view.fullWidth !== innerWidth || view.fullHeight !== innerHeight ||
+          view.offsetX !== -this.shiftX || view.offsetY !== -this.shiftY) {
+        this.camera.setViewOffset(innerWidth, innerHeight, -this.shiftX, -this.shiftY, innerWidth, innerHeight);
+      }
     } else if (this.camera.view?.enabled) {
       this.camera.clearViewOffset();
     }

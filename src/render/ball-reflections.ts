@@ -16,6 +16,7 @@ export class BallReflections {
   private stripes = Array.from({ length: capacity }, () => new THREE.Vector3());
   private count = { value: 0 };
   private rgb = new THREE.Color();
+  private paintKeys: string[] = [];
 
   begin(): void { this.count.value = 0; }
 
@@ -25,9 +26,14 @@ export class BallReflections {
     const kind = ball.kind;
     this.positions[i].set(ball.x, mesh.position.y, ball.z, ball.radius);
     const color = kind === 'solid' || kind === 'stripe' ? REMIX.balls.colors[(ball.number - 1) % 8] : paint[kind];
-    this.rgb.set(color);
-    this.pigments[i].set(this.rgb.r, this.rgb.g, this.rgb.b);
-    this.stripes[i].set(0, kind === 'stripe' ? 1 : 0, 0).applyQuaternion(mesh.quaternion);
+    // A pot can shift all following slots. Cache the actual paint, not the id.
+    if (this.paintKeys[i] !== color) {
+      this.paintKeys[i] = color;
+      this.rgb.set(color);
+      this.pigments[i].set(this.rgb.r, this.rgb.g, this.rgb.b);
+    }
+    if (kind === 'stripe') this.stripes[i].set(0, 1, 0).applyQuaternion(mesh.quaternion);
+    else this.stripes[i].set(0, 0, 0);
   }
 
   attach(material: THREE.Material): void {

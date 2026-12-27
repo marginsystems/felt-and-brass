@@ -16,6 +16,8 @@ import { frameSeconds, turnToward } from './sim/steady.ts';
 import { ParlorAudio } from './audio/parlor-audio.ts';
 import { prepareStreet } from './render/window-shader.ts';
 import { loadRoomEnvironment } from './render/room-environment.ts';
+import { ContactShadows } from './render/contact-shadows.ts';
+import { RoomVisibility } from './render/room-visibility.ts';
 import { ShadowCache } from './render/shadow-cache.ts';
 import { BallDetail } from './render/ball-detail.ts';
 import { BallReflections } from './render/ball-reflections.ts';
@@ -117,7 +119,6 @@ declare global {
 
 interface BallVisual {
   mesh: THREE.Mesh;
-  shadow: THREE.Mesh;
   kind: BallState['kind'];
   number: number;
 }
@@ -132,10 +133,10 @@ class FeltAndBrassApp {
   private readonly audio = new ParlorAudio();
   private readonly reflections = new BallReflections();
   private readonly ballMatLib = new BallMaterialLibrary();
-  private readonly contactShadowTex: THREE.CanvasTexture;
+  private readonly contacts = new ContactShadows(this.ballMatLib.createContactShadowTexture());
   private readonly detail = new BallDetail();
   private readonly shardGeo = new THREE.OctahedronGeometry(SHARD_RADIUS * 1.15, 0);
-  private readonly shadowPlaneGeo = new THREE.PlaneGeometry(BALL_RADIUS * 3.38, BALL_RADIUS * 3.38);
+  private readonly activeBallIds = new Set<number>();
 
   private readonly ballsGroup = new THREE.Group();
   private readonly ballVisuals = new Map<number, BallVisual>();
@@ -212,6 +213,7 @@ class FeltAndBrassApp {
   private readonly elShotsPips = document.getElementById('hud-shots-pips')!;
   private readonly elShotsText = document.getElementById('hud-shots-text')!;
   private readonly elPowerRail = document.querySelector<HTMLElement>('.power-rail')!;
+  private lastPowerPercent = -1;
   private readonly elPowerFill = document.getElementById('hud-power-fill')!;
   private readonly strokePrompt = document.getElementById('stroke-prompt')!;
   private readonly elPowerPct = document.getElementById('hud-power-pct')!;
@@ -235,11 +237,11 @@ class FeltAndBrassApp {
   private hasShot = readStored(SHOT_KEY) === '1';
 
   constructor() {
-    this.shadowPlaneGeo.rotateX(-Math.PI / 2);
-    this.contactShadowTex = this.ballMatLib.createContactShadowTexture();
+    this.ballsGroup.add(this.contacts);
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
+      depth: false, // Only the final full-screen film pass draws to the canvas. The scene owns its depth buffer.
       antialias: false, // The multisampled offscreen scene resolves before the lens pass.
       powerPreference: 'high-performance',
     });
@@ -370,6 +372,13 @@ class FeltAndBrassApp {
       else street.dispose();
       this.windowMaterial = windowMaterial;
       this.scene.add(parlorRoot);
+      // GLB fixtures never move. Camera changes only toggle the pendant's
+      // visibility. Leave the cue, balls, live lights and VFX dynamic.
+      parlorRoot.updateWorldMatrix(true, true);
+      parlorRoot.traverse(node => {
+        node.matrixAutoUpdate = false;
+        node.matrixWorldAutoUpdate = false;
+      });
 
       // 4. Calibrated live overhead Three.js shadow light + 3 crisp specular lamp point lights!
       this.setupLiveTableLighting(manifest);
@@ -379,9 +388,11 @@ class FeltAndBrassApp {
       this.scene.add(this.vfx.group);
       const casters = [this.ballsGroup, this.cueRig.group, this.vfx.group];
       const shadow = new ShadowCache();
+      const room = new RoomVisibility(parlorRoot);
       this.renderer.shadowMap.autoUpdate = false;
       // Called after the graph has current world matrices, before the shadow pass.
       this.scene.onBeforeRender = (renderer) => {
+        room.update(this.camera);
         const height = renderer.getRenderTarget()?.height ?? this.canvas.height;
         for (const vis of this.ballVisuals.values()) {
           if (vis.kind !== 'shard') this.detail.select(vis.mesh, this.camera, height);
@@ -757,16 +768,17 @@ class FeltAndBrassApp {
   private clearBallVisuals(): void {
     for (const vis of this.ballVisuals.values()) {
       this.ballsGroup.remove(vis.mesh);
-      this.ballsGroup.remove(vis.shadow);
-      (vis.shadow.material as THREE.Material).dispose();
     }
+    this.contacts.visible = false;
     this.ballVisuals.clear();
     this.cueRig.reset();
   }
 
   private syncBallMeshes(dt: number): void {
     this.reflections.begin();
-    const activeIds = new Set<number>();
+    this.contacts.sync(this.sim.balls);
+    const activeIds = this.activeBallIds;
+    activeIds.clear();
 
     for (const b of this.sim.balls) {
       if (b.shattered) continue;
@@ -777,8 +789,6 @@ class FeltAndBrassApp {
       if (!vis || vis.kind !== b.kind || vis.number !== b.number) {
         if (vis) {
           this.ballsGroup.remove(vis.mesh);
-          this.ballsGroup.remove(vis.shadow);
-          (vis.shadow.material as THREE.Material).dispose();
         }
         const geo = b.kind === 'shard' ? this.shardGeo : this.detail.close;
         const mat = this.ballMatLib.getMaterial(b.kind, b.number);
@@ -799,28 +809,16 @@ class FeltAndBrassApp {
         }
         this.ballsGroup.add(mesh);
 
-        const shadowMat = new THREE.MeshBasicMaterial({
-          map: this.contactShadowTex,
-          transparent: true,
-          opacity: b.kind === 'glass' ? 0.44 : b.kind === 'shard' ? 0.30 : 0.92,
-          depthWrite: false,
-        });
-        const shadow = new THREE.Mesh(this.shadowPlaneGeo, shadowMat);
-        if (b.kind === 'shard') shadow.scale.setScalar(0.5);
-        this.ballsGroup.add(shadow);
-
-        vis = { mesh, shadow, kind: b.kind, number: b.number };
+        vis = { mesh, kind: b.kind, number: b.number };
         this.ballVisuals.set(b.id, vis);
       }
 
       // Compute exact vertical position (resting on felt OR smoothly dropping into dark pocket well!)
       const dropY = b.potted ? b.dropProgress * b.dropProgress * 0.145 : 0;
       vis.mesh.position.set(b.x, FELT_Y + b.radius - dropY, b.z);
-      vis.shadow.position.set(b.x, FELT_Y + 0.0008, b.z);
-      vis.shadow.visible = !b.potted;
 
       // Apply authentic 3D rolling & English spin quaternion increment!
-      if (!b.potted && dt > 0) {
+      if (!b.potted && dt > 0 && (b.wx || b.wy || b.wz)) {
         const wMag = Math.hypot(b.wx, b.wy, b.wz);
         if (wMag > 1e-4) {
           this.tmpAxis.set(b.wx / wMag, b.wy / wMag, b.wz / wMag);
@@ -834,8 +832,6 @@ class FeltAndBrassApp {
     for (const [id, vis] of this.ballVisuals.entries()) {
       if (!activeIds.has(id)) {
         this.ballsGroup.remove(vis.mesh);
-        this.ballsGroup.remove(vis.shadow);
-        (vis.shadow.material as THREE.Material).dispose();
         this.ballVisuals.delete(id);
       }
     }
@@ -1031,7 +1027,13 @@ class FeltAndBrassApp {
     const liveRack = this.sim.getLiveRackScore();
     const liveTotal = this.sim.getLiveTotalScore();
     setText(this.elRackScore, liveRack.toLocaleString());
-    setText(this.elTargetScore, spec.targetScore.toLocaleString());
+    const target = spec.targetScore.toLocaleString();
+    setText(this.elTargetScore, target);
+    setText(this.elCoachGoal, `Score ${target} in ${this.sim.shotsRemaining} shots`);
+    setText(
+      this.elCoachHow,
+      this.hasShot ? '' : TOUCH ? 'Tap a ball to aim. Pull down and let go to shoot.' : 'Click a ball to aim. Drag down and let go to shoot, or hold Space.',
+    );
     setText(this.elTotalScore, liveTotal.toLocaleString());
 
     const pct = Math.min(100, (liveRack / Math.max(1, spec.targetScore)) * 100);
@@ -1091,7 +1093,11 @@ class FeltAndBrassApp {
   }
 
   private updateStroke(scratchRisk: boolean): void {
-    this.elPowerFill.style.width = `${Math.round(this.pullPower * 100)}%`;
+    const percent = Math.round(this.pullPower * 100);
+    if (this.lastPowerPercent !== percent) {
+      this.lastPowerPercent = percent;
+      this.elPowerFill.style.width = `${percent}%`;
+    }
     const moving = this.sim.phase === 'shooting';
     const pulling = this.pullPower > 0.01;
     const done = this.school.result || this.match?.message;
@@ -1101,7 +1107,7 @@ class FeltAndBrassApp {
       : pulling ? (TOUCH ? 'Release to shoot · Slide up to cancel' : 'Release to shoot · Esc to cancel')
       : this.school.active ? 'Pull down and release to shoot'
       : TOUCH ? 'Tap a ball or drag sideways to aim' : 'Click a ball or drag sideways to aim';
-    if (pulling) setLabel(this.elPowerPct, `${Math.round(this.pullPower * 100)}%`, 'power');
+    if (pulling) setLabel(this.elPowerPct, `${percent}%`, 'power');
     else setLabel(this.elPowerPct, done ? 'SETTLED' : moving ? 'IN PLAY' : 'READY');
     setLabel(this.elStatusHint, prompt);
     this.elStatusHint.classList.toggle('scratch', scratchRisk);
@@ -1117,12 +1123,6 @@ class FeltAndBrassApp {
     this.elHud.classList.toggle('can-aim', this.canAimNow() && this.pullPower < 0.02);
     const show = !this.match && !this.school.active && sim.phase === 'aiming' && sim.shotIndexInRack === 0 && this.pullPower < 0.02 && !this.isTitle;
     this.elCoach.classList.toggle('hidden', !show);
-    if (!show) return;
-    setText(this.elCoachGoal, `Score ${sim.anteSpec.targetScore.toLocaleString()} in ${sim.shotsRemaining} shots`);
-    setText(
-      this.elCoachHow,
-      this.hasShot ? '' : TOUCH ? 'Tap a ball to aim. Pull down and let go to shoot.' : 'Click a ball to aim. Drag down and let go to shoot, or hold Space.',
-    );
   }
 
   private updateSpinWidget(): void {

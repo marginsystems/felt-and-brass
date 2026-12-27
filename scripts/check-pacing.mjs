@@ -24,9 +24,13 @@ export async function instrument(page) {
 export async function checkPacing(page, out, renderer) {
   const session = await page.context().newCDPSession(page);
   const throttle = Number(process.env.SLOWDOWN || 4);
-  const report = { renderer, throttle, target: await page.evaluate(() => window.__FELT__.inspectRender()) };
+  const viewport = await page.evaluate(() => ({width: innerWidth, height: innerHeight, dpr: devicePixelRatio}));
+  const report = { renderer, throttle, viewport, target: await page.evaluate(() => window.__FELT__.inspectRender()) };
   console.log('Target', report.target, 'CPU slowdown', throttle);
-  if (!report.target.complete) throw Error('Incomplete render target');
+  if (!report.target.complete || report.target.width !== viewport.width * viewport.dpr ||
+      report.target.height !== viewport.height * viewport.dpr || report.target.samples !== 4) {
+    throw Error('Expected a complete, full-resolution 4× MSAA target on NVIDIA');
+  }
   await session.send('Emulation.setCPUThrottlingRate', { rate: throttle });
   const sample = async (label, duration, settle = 800) => {
     await page.waitForTimeout(settle);
@@ -80,7 +84,12 @@ export async function checkPacing(page, out, renderer) {
     await page.click('#btn-pause');
     await sample('pause', 1000);
     await page.click('#btn-resume');
-    await page.evaluate(() => window.__FELT__.setOverhead(false));
+    // Reset the layout so the cue view never depends on how far the break
+    // progressed on a throttled CPU.
+    await page.evaluate(() => {
+      window.__FELT__.startRun(true);
+      window.__FELT__.setOverhead(false);
+    });
     await sample('table', 3000, 1800);
     await writeFile(out + '/profile.json', JSON.stringify(report, null, 2));
   } finally {

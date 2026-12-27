@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ChalkPath } from './chalk.ts';
 import { REMIX } from '../remix.config.ts';
 import { BALL_RADIUS, FELT_Y, RAIL_TOP_Y, TABLE_HALF_D, TABLE_HALF_W, TIP_OFFSET } from '../sim/constants.ts';
@@ -114,15 +115,17 @@ export class CueAndAimRig {
       patchParlorBounceMaterial(segMat);
     }
 
+    // The cue moves as one piece. Keep each segment's original UVs and
+    // combine the repeated brass and ebony parts for both render passes.
+    const sections = new Map<THREE.Material, THREE.CylinderGeometry[]>();
     const addSeg = (xStart: number, xEnd: number, rStart: number, rEnd: number, mat: THREE.Material) => {
       const len = Math.abs(xEnd - xStart);
       const geo = new THREE.CylinderGeometry(rStart, rEnd, len, 36);
       geo.rotateZ(-Math.PI / 2); // top (+Y) points to +X (tip), bottom (-Y) points to -X (butt)
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.x = (xStart + xEnd) * 0.5;
-      mesh.castShadow = true;
-      mesh.receiveShadow = false;
-      this.cueStick.add(mesh);
+      geo.translate((xStart + xEnd) * 0.5, 0, 0);
+      const parts = sections.get(mat);
+      if (parts) parts.push(geo);
+      else sections.set(mat, [geo]);
     };
 
     // Tip -> Ferrule -> Tapered Maple Shaft -> Brass Joint -> Forearm Ebony -> Leather Grip -> Butt Sleeve -> Brass Bumper
@@ -136,6 +139,14 @@ export class CueAndAimRig {
     addSeg(-1.240, -1.252, 0.0149, 0.0150, matBrass);
     addSeg(-1.252, -1.460, 0.0150, 0.0162, matEbony);
     addSeg(-1.460, -1.482, 0.0160, 0.0145, matBrass);
+
+    for (const [material, parts] of sections) {
+      const geometry = parts.length === 1 ? parts[0] : mergeGeometries(parts);
+      if (!geometry) throw new Error('Incompatible cue sections');
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.castShadow = true;
+      this.cueStick.add(mesh);
+    }
 
     return (finishes) => {
       fitCueWood(matMaple, finishes.wood, 0.054, 0.712);

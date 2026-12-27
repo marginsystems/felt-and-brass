@@ -78,8 +78,16 @@ export function separateOverlaps(balls: BallState[], bumper: BumperPin | null = 
  * covers 26 mm per tick, enough to change a thin cut by many degrees if the
  * contact normal is evaluated at the end of the tick. */
 export function nextContact(balls: BallState[], bumper: BumperPin | null, limit: number): Contact | null {
+  // Recheck after every impact. A stationary suffix cannot collide with
+  // itself or a cushion, but earlier balls can still hit any ball in it.
+  let lastMover = balls.length - 1;
+  while (lastMover >= 0) {
+    const b = balls[lastMover];
+    if (!b.shattered && !b.potted && (b.vx !== 0 || b.vz !== 0)) break;
+    --lastMover;
+  }
   let hit: Contact | null = null;
-  for (let i = 0; i < balls.length; ++i) {
+  for (let i = 0; i <= lastMover; ++i) {
     const a = balls[i];
     if (a.shattered || a.potted) continue;
     for (let j = i + 1; j < balls.length; ++j) {

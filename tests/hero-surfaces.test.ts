@@ -71,12 +71,20 @@ test('cue shares texture sources while fitting its own UV repeat and preserving 
   const { finishes, wood } = fixture();
   const rig = new CueAndAimRig();
   rig.setFinishes(finishes);
-  const parts = rig.cueStick.children as THREE.Mesh<THREE.CylinderGeometry, THREE.MeshStandardMaterial>[];
+  const parts = rig.cueStick.children as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>[];
+  assert.equal(parts.length, 6);
+  assert.ok(parts.every(part => part.castShadow));
+  const bounds = new THREE.Box3().setFromObject(rig.cueStick);
+  assert.ok(Math.abs(bounds.min.x + 1.482) < 1e-6 && Math.abs(bounds.max.x) < 1e-6);
+  // All ten sections retain their original 36-sided cylinders, caps and UVs.
+  const cylinder = new THREE.CylinderGeometry(1, 1, 1, 36);
+  assert.equal(parts.reduce((sum, part) => sum + part.geometry.index!.count, 0), 10 * cylinder.index!.count);
   for (const { material } of parts) {
     assert.ok(material.map && material.normalMap && material.roughnessMap);
     assert.equal(material.normalScale.y, -material.normalScale.x);
   }
-  const shaft = parts.find((part) => part.geometry.parameters.height > 0.6)!.material;
+  const shaft = parts.find(({ geometry }) =>
+    geometry instanceof THREE.CylinderGeometry && geometry.parameters.height > 0.6)!.material;
   assert.equal(shaft.map?.source, wood.material.map?.source);
   assert.ok(shaft.map!.repeat.y > 1 && shaft.map!.repeat.x < 0.1);
   assert.deepEqual(shaft.normalMap?.repeat, shaft.map?.repeat);

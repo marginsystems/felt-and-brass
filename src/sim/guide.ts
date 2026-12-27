@@ -23,10 +23,15 @@ class Track {
     const b = this.ball;
     const prev = this.points[this.points.length - 1];
     const dx = b.x - prev.x, dz = b.z - prev.z;
-    const d = Math.hypot(dx, dz);
+    // Most 240 Hz steps are shorter than the sample interval. Bound the
+    // distance first, keeping exact lengths at stops, impacts and crossings.
     const stopped = b.potted || b.shattered ||
-      (Math.hypot(b.vx, b.vz) <= STOP_SPEED_EPS && Math.hypot(b.wx, b.wz) * b.radius <= STOP_SPEED_EPS);
-    if (d > 0 && (force || stopped || d >= Math.min(0.03, this.remaining))) {
+      (Math.abs(b.vx) <= STOP_SPEED_EPS && Math.abs(b.vz) <= STOP_SPEED_EPS &&
+       Math.hypot(b.vx, b.vz) <= STOP_SPEED_EPS && Math.hypot(b.wx, b.wz) * b.radius <= STOP_SPEED_EPS);
+    const interval = Math.min(0.03, this.remaining);
+    if (!force && !stopped && Math.abs(dx) + Math.abs(dz) < interval) return;
+    const d = Math.hypot(dx, dz);
+    if (d > 0 && (force || stopped || d >= interval)) {
       const fraction = Math.min(1, this.remaining / d);
       this.points.push({ x: prev.x + dx * fraction, z: prev.z + dz * fraction });
       this.remaining -= d;

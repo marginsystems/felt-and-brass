@@ -76,3 +76,17 @@ test('incompatible parts, moving geometry and individually hidden lamps stay ind
   assert.equal(sharedDisposed, false);
   assert.equal(lamp.geometry.attributes.position.count, 4);
 });
+
+test('only trim on the same wall shares a batch', () => {
+  const root = new THREE.Group();
+  const material = new THREE.MeshStandardMaterial({ lightMap: new THREE.Texture() });
+  const names = ['Arch_WainPanelS_18', 'Arch_WainPanelS_30', 'Arch_WainPanelN_30',
+    'Arch_WainPanelE_20', 'Arch_BeamX_0', 'Hero_SightL', 'WindowGlass'];
+  for (const name of names) {
+    const node = part(material);
+    node.name = name;
+    root.add(node);
+  }
+  batchTableParts(root);
+  assert.deepEqual(root.children.map(o => o.name), [names[0], ...names.slice(2)]);
+});
